@@ -13,6 +13,10 @@
 阈值：`noul >= 0.7` 正报，`<= 0.3` 误报，其间存疑。误报时置信度取 `1 - noul`。
 仅正报时 Box 作为依据（实线）；误报/存疑的 Box 以虚线显示并标“不作为依据”。
 
+抓拍图送 TypeSafe 前会缩放/重编码到 `MAX_SIDE=1280`、`MIN_SIDE=640` 的像素窗口：
+TypeSafe 的图像编码器对过大（1920x1080）或过小（480x270）的图直接返回 `400 upstream_error`。
+CRIP 取图遇到连接中断会重试一次。
+
 ## 环境变量
 
 | 变量 | 说明 |
@@ -99,5 +103,7 @@ Live smoke（只读；口令取自 `/tmp/crip_test.env` 第一行 `CRIP_PASSWORD
 
 - 默认算法：名称含“烟火/smoke”；找不到则用 `--algorithm`/`--algorithm-id`，仍无则报错并列出可用算法。
 - `--dry-run` 为默认，只读；只有 `--apply` 才写平台，且必须配合 `--alert-id` 且只匹配一条（不做批量写）。
-- 状态接口默认依次 `POST /gq/log/archived`、`/cb/log/archived`，body 先 `{"ids":[id],"degree":1|2,"archived":1}`，
-  失败再试 `{"alert_ids":[...]}`；用 `--status-path` 覆盖路径。`--degree 1|2` 可手工指定（不指定则正报=1、误报=2、存疑不写）。
+- 状态接口：归档走 `POST /gq/log/archived`，body `{"snowflake_id_list":[data_id],"archived":1}`；处理状态走
+  `POST /gq/log/handle`，body `{"snowflake_id_list":[data_id],"handle_status":1|2}`。平台只认 `data_id`
+  （缺省回退 `id`/`alert_id`），`ids`/`alert_ids` 会 500。用 `--status-path` 覆盖归档路径。
+  `--degree 1|2` 可手工指定（不指定则正报=1、误报=2、存疑不写）。

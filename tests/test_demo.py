@@ -337,26 +337,47 @@ def test_row_matches_dict_algorithms():
     assert not row_matches(row, Search(algorithm_id="8", algorithm_name="fire"))
 
 
-def test_update_status_fallback_body():
+def test_update_status_uses_snowflake_id_list():
     import asyncio
 
     calls = []
 
     def handler(request):
         body = json.loads(request.content)
-        calls.append((request.url.path, sorted(body)))
-        return httpx.Response(200 if "alert_ids" in body else 400, text="x")
+        calls.append((request.url.path, body))
+        return httpx.Response(
+            200, json={"snowflake_id_list": body["snowflake_id_list"], "counts": 1}
+        )
 
     async def go():
         c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
         c.token = "t"
-        return await c.update_status({"alert_id": 5}, degree=1, path="/gq/log/archived")
+        return await c.update_status(
+            {"id": 7, "alert_id": 5, "data_id": 9}, degree=None, archived=1
+        )
+
+    assert asyncio.run(go()).status_code == 200
+    assert calls == [("/gq/log/archived", {"snowflake_id_list": [9], "archived": 1})]
+
+
+def test_update_status_writes_handle_status_for_degree():
+    import asyncio
+
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, text="ok")
+
+    async def go():
+        c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        c.token = "t"
+        return await c.update_status({"data_id": 9}, degree=1)
 
     assert asyncio.run(go()).status_code == 200
     assert calls == [
-        ("/gq/log/archived", ["archived", "degree", "snowflake_id_list"]),
-        ("/gq/log/archived", ["archived", "degree", "ids"]),
-        ("/gq/log/archived", ["alert_ids", "archived", "degree"]),
+        ("/gq/log/archived", {"snowflake_id_list": [9], "archived": 1}),
+        ("/gq/log/handle", {"snowflake_id_list": [9], "handle_status": 1}),
     ]
 
 
@@ -427,3 +448,56 @@ def test_ai_review_pick_algorithm():
     args = ai_review.parser().parse_args([])
     assert ai_review.pick_algorithm([{"id": "1", "name": "烟火检测"}], args) == ("1", "烟火检测")
     assert ai_review.pick_algorithm([{"id": "2", "name": "x"}], args) == (None, None)
+
+
+def _jpeg(width, height):
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (200, 60, 30)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def test_normalize_photo_clamps_pixel_window():
+    import io
+
+    from PIL import Image
+    from typesafe import MAX_SIDE, MIN_SIDE, normalize_photo
+
+    for width, height in ((1920, 1080), (480, 270), (900, 900)):
+        photo = normalize_photo(_jpeg(width, height))
+        size = Image.open(io.BytesIO(photo)).size
+        assert max(size) <= MAX_SIDE and min(size) >= MIN_SIDE
+        assert photo.startswith(b"\xff\xd8\xff") and photo.endswith(b"\xff\xd9")
+
+
+def test_normalize_photo_passes_undecodable_through():
+    from typesafe import normalize_photo
+
+    assert normalize_photo(JPEG) == JPEG
+
+
+def test_image_retries_transport_error():
+    import asyncio
+
+    attempts = []
+
+    def handler(request):
+        attempts.append(request.url.path)
+        if len(attempts) == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+
+    async def go():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        crip = Crip(Config(password="p"), client)
+        crip.token = "t"
+        try:
+            return await crip.image("/photo.jpg")
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(go()) == JPEG
+    assert attempts == ["/photo.jpg", "/photo.jpg"]

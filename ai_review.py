@@ -58,7 +58,7 @@ async def run(args, config=None, client=None):
         print("CRIP_CONFIG_REQUIRED (set CRIP_PASSWORD)")
         return 2
     own = client is None
-    client = client or httpx.AsyncClient(timeout=60)
+    client = client or httpx.AsyncClient(timeout=60, trust_env=False)
     try:
         crip = Crip(config, client)
         key = config.typesafe_key
@@ -120,7 +120,7 @@ async def run(args, config=None, client=None):
                         f"  verdict={result['verdict']} confidence={result['confidence']:.2f} "
                         f"box={json.dumps(result['box'])} reason={result.get('scene')}"
                     )
-                except UpstreamError as e:
+                except (UpstreamError, httpx.HTTPError) as e:
                     print(f"  ERROR {e}")
             if args.apply:
                 degree = args.degree or (result and to_degree(result, args))

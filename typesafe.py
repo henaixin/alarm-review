@@ -1,12 +1,37 @@
 import base64
+from io import BytesIO
 from uuid import uuid4
 
 from config import MODEL
 from crip import UpstreamError
+from PIL import Image, UnidentifiedImageError
 
 PRESENT = "结合 {alarm} 的报警描述，查看 {photo} 抓拍图，判断是否出现与描述一致的目标或行为。"
 BOX = "在 {photo} 中圈住 {alarm} 描述的最能支持报警的可见目标，坐标归一化至 0–1。"
 ENDPOINT = "https://api.apikey.fan/v1/systemone"
+# TypeSafe's image encoder rejects snapshots outside this pixel window with a bare 400
+# (observed: 1920x1080 and 480x270 fail, 1280x720..1440x1080 pass), so clamp first.
+MAX_SIDE = 1280
+MIN_SIDE = 640
+
+
+def normalize_photo(photo):
+    """Scale a snapshot into TypeSafe's accepted pixel window and re-encode as JPEG."""
+    try:
+        image = Image.open(BytesIO(photo)).convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError):
+        return photo
+    width, height = image.size
+    scale = min(MAX_SIDE / max(width, height), 1.0)
+    if min(width, height) * scale < MIN_SIDE:
+        scale = MIN_SIDE / min(width, height)
+    if scale != 1.0:
+        image = image.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))), Image.LANCZOS
+        )
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=88)
+    return buffer.getvalue()
 
 
 def probability(value):
@@ -51,7 +76,7 @@ async def analyze(client, config, key, photo, alarm):
             asset_id: {
                 "type": "image",
                 "format": "jpg",
-                "data_base64": base64.b64encode(photo).decode(),
+                "data_base64": base64.b64encode(normalize_photo(photo)).decode(),
             }
         },
         "questions": {

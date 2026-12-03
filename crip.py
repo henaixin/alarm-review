@@ -323,37 +323,34 @@ class Crip:
         return _items(rows, ("job_name", "task_name", "analysis_job_name"), TASK_IDS)
 
     async def update_status(self, row, degree=None, archived=None, path=None):
-        """Write status for ONE alert; tries path/body variants, returns first success."""
-        ident = row.get("id") or row.get("alert_id")
-        if ident is None:
+        """Write status for ONE alert; the platform keys on data_id via snowflake_id_list.
+
+        Archived and handled are separate endpoints: /gq/log/archived takes
+        {snowflake_id_list, archived}, /gq/log/handle takes {snowflake_id_list, handle_status}.
+        """
+        snowflake = row.get("data_id") or row.get("id") or row.get("alert_id")
+        if snowflake is None:
             raise UpstreamError("ALERT_ID_REQUIRED")
-        # The platform archived/handle APIs key on the snowflake data_id, not the log id.
-        snowflake = row.get("data_id") or ident
-        extra = {}
+        writes = [(path or "/gq/log/archived", {"archived": 1 if archived is None else archived})]
         if degree is not None:
-            extra["degree"] = degree
-        extra["archived"] = 1 if archived is None else archived
-        bodies = [
-            {"snowflake_id_list": [snowflake], **extra},
-            {"ids": [ident], **extra},
-            {"alert_ids": [ident], **extra},
-        ]
-        paths = [path] if path else ["/gq/log/archived", "/cb/log/archived"]
-        last = "no attempt"
-        for p in paths:
-            for body in bodies:
-                token = await self.session()
-                response = await self.client.post(
-                    self.config.base + p,
-                    headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
-                    json=body,
+            writes.append(("/gq/log/handle", {"handle_status": degree}))
+        response = None
+        for p, extra in writes:
+            token = await self.session()
+            response = await self.client.post(
+                self.config.base + p,
+                headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
+                json={"snowflake_id_list": [snowflake], **extra},
+            )
+            print(
+                f"status-write {p} {', '.join(sorted(extra))} "
+                f"HTTP {response.status_code}: {response.text[:500]}"
+            )
+            if not response.is_success:
+                raise UpstreamError(
+                    f"CRIP_STATUS_FAILED {p} HTTP {response.status_code}: {response.text[:500]}"
                 )
-                keys = ", ".join(sorted(body))
-                last = f"{p} {keys} HTTP {response.status_code}: {response.text[:500]}"
-                print(f"status-write {last}")
-                if response.is_success:
-                    return response
-        raise UpstreamError(f"CRIP_STATUS_FAILED {last}")
+        return response
 
     async def image(self, path):
         if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
@@ -361,7 +358,15 @@ class Crip:
         url = httpx.URL(self.config.base + path)
         if "\\" in path or url.fragment or url.path.startswith(("/um/", "/usm/", "/cb/log/")):
             raise UpstreamError("CRIP_IMAGE_URL_INVALID")
-        response = await self.request("GET", path)
+        # The CRIP media endpoint sometimes drops the connection mid-handshake; retry once.
+        for attempt in range(2):
+            try:
+                response = await self.request("GET", path)
+                break
+            except httpx.TransportError as e:
+                if attempt:
+                    raise UpstreamError(f"CRIP_IMAGE_TRANSPORT {type(e).__name__}") from None
+                await asyncio.sleep(0.5)
         if response.headers.get("content-type", "").split(";")[
             0
         ].lower() != "image/jpeg" or not is_jpeg(response.content):
