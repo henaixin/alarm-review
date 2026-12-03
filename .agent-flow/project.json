@@ -1,0 +1,7 @@
+{
+  "commands": {
+    "test": "../.venv/bin/python -m pytest -q tests",
+    "lint": "../.venv/bin/ruff check .",
+    "timeout_ms": 300000
+  }
+}
