@@ -9,6 +9,7 @@ Verdict = Literal["positive", "negative", "uncertain"]
 
 class Search(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
+    max_pages: int = Field(default=500, ge=1, le=1000)
     start_date: str | None = None
     end_date: str | None = None
     camera: str | None = None

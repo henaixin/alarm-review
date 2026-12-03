@@ -79,7 +79,12 @@ def row_matches(row, query):
     }:
         return False
     wanted = {v for v in (query.algorithm, query.algorithm_id, query.algorithm_name) if v}
-    if wanted and not wanted & _names(row.get("algorithms")):
+    have = _names(row.get("algorithms"))
+    have.update(
+        str(row.get(k, ""))
+        for k in ("alert_type", "analysis_job_name", "analysis_job_id", "analysis_job_uuid")
+    )
+    if wanted and not wanted & have:
         return False
     wanted = {v for v in (query.task, query.task_id, query.task_name) if v}
     jobs = {
@@ -182,7 +187,7 @@ class Crip:
         filtered = bool(
             algorithm or task or query.camera or query.algorithm_name or query.task_name
         )
-        max_pages = 200 if filtered else 50
+        max_pages = getattr(query, "max_pages", 200) if filtered else 50
         matches = []
         total = 0
         while True:

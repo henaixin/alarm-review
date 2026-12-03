@@ -25,6 +25,7 @@ def parser():
     a.add_argument("--start")
     a.add_argument("--end")
     a.add_argument("--limit", type=int, default=5)
+    a.add_argument("--max-pages", type=int, default=500)
     a.add_argument("--alert-id")
     a.add_argument("--degree", type=int, choices=(1, 2))
     a.add_argument("--status-path", help="override /gq/log/archived")
@@ -82,6 +83,7 @@ async def run(args, config=None, client=None):
         print(f"algorithm: {aid} {aname}")
         search = Search(
             limit=args.limit,
+            max_pages=args.max_pages,
             start_date=args.start,
             end_date=args.end,
             camera=args.camera,
@@ -89,6 +91,7 @@ async def run(args, config=None, client=None):
             algorithm_name=aname,
             task=args.task,
         )
+        print(f"scan up to {args.max_pages} pages...")
         rows, total = await crip.search_total(search)
         if args.alert_id:
             rows = [r for r in rows if str(r.get("alert_id") or r.get("id")) == args.alert_id]
