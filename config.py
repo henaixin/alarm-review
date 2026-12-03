@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 UA = "alarm-review-demo/0.1"
 MODEL = "jev-1.14.0"
-# App constant copied verbatim from ../../src/coglink/actions/crip_call.py:32 (not a credential).
+# App constant, kept in sync with coglink crip_call.py (not a credential).
 FINGERPRINT_SECRET = "7E#2p9!kLmNqR$sT&vWxYz@2024"
 
 

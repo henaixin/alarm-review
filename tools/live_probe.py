@@ -1,11 +1,10 @@
 """Live smoke: login to CRIP (read-only), list alarms, download + verify the first photo.
 
 Reads the login credential from the first line of /tmp/crip_test.env (shell style
-``CRIP_PASSWORD='...'``). The value is never printed. FINGERPRINT_SECRET is extracted
-from ../../src/coglink/actions/crip_call.py with ``ast`` and passed to Config.
+``CRIP_PASSWORD='...'``). The value is never printed. FINGERPRINT_SECRET comes from
+the application constant in config.py and is passed to Config.
 """
 
-import ast
 import asyncio
 import os
 import sys
@@ -17,13 +16,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import httpx  # noqa: E402
-from config import Config  # noqa: E402
+from config import FINGERPRINT_SECRET, Config  # noqa: E402
 from crip import Crip, UpstreamError, is_jpeg  # noqa: E402
 from models import DATE_FORMAT, Search  # noqa: E402
 from typesafe import alarm_description, analyze  # noqa: E402
 
 ENV_FILE = Path("/tmp/crip_test.env")
-CRIP_CALL = ROOT / "../../src/coglink/actions/crip_call.py"
 
 
 def read_password():
@@ -38,23 +36,10 @@ def read_password():
     return value
 
 
-def read_fingerprint_secret():
-    tree = ast.parse(CRIP_CALL.read_text())
-    for node in ast.walk(tree):
-        target = None
-        if isinstance(node, ast.AnnAssign) and node.value is not None:
-            target = node.target
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        if isinstance(target, ast.Name) and target.id == "FINGERPRINT_SECRET":
-            return ast.literal_eval(node.value)
-    raise ValueError("FINGERPRINT_SECRET_NOT_FOUND")
-
-
 async def main():
     try:
         password = read_password()
-        secret = read_fingerprint_secret()
+        secret = FINGERPRINT_SECRET
     except (OSError, ValueError, SyntaxError) as exc:
         print(f"PROBE_SETUP_FAILED {type(exc).__name__}")
         return 1

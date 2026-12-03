@@ -1,5 +1,8 @@
 # Alarm Review · CRIP 报警复核 Demo
 
+本项目为独立应用，位于 `/home/corerain/env/DevForge/products/alarm-review`，目前**暂停开发**。
+原先放在 coglink-py 的 `demo/alarm_review`，现已迁出；技术笔记见 `docs/TECH-NOTES.md`。
+
 从 CRIP 平台（默认 `http://172.19.11.152:8081`）只读拉取报警与抓拍图，调用 TypeSafe
 （`https://api.apikey.fan/v1/systemone`，模型 `jev-1.14.0`）判断正报/误报并给出 Box 定位，
 在 Web 界面叠加定位框，由人工做最终复核。Demo 独立于 coglink，未并入其主仓库。
@@ -32,7 +35,7 @@ CRIP 取图遇到连接中断会重试一次。
 
 ```bash
 export CRIP_PASSWORD='...'
-../../.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 浏览器打开 <http://127.0.0.1:8090>。
@@ -68,14 +71,14 @@ export CRIP_PASSWORD='...'
 ## 测试
 
 ```bash
-../../.venv/bin/python -m pytest -q tests      # 离线，全部 mock
-../../.venv/bin/ruff check .
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python -m pytest -q tests      # 离线，全部 mock
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/ruff check .
 ```
 
 Live smoke（只读；口令取自 `/tmp/crip_test.env` 第一行 `CRIP_PASSWORD='...'`）：
 
 ```bash
-../../.venv/bin/python tools/live_probe.py
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python tools/live_probe.py
 ```
 
 登录 → 最近 7 天 3 条（无则不带日期）→ 打印摄像头/时间/类型 → 保存首图到 `.data/live-first.jpg` 并校验 JPEG。
@@ -94,11 +97,11 @@ Live smoke（只读；口令取自 `/tmp/crip_test.env` 第一行 `CRIP_PASSWORD
 需要环境变量 `CRIP_PASSWORD`、`TYPESAFE_API_KEY`（无 Key 时仍拉取并打印 `TYPESAFE_KEY_REQUIRED`，且拒绝 `--apply`）。
 
 ```bash
-../../.venv/bin/python ai_review.py --list-algorithms          # 列出平台算法
-../../.venv/bin/python ai_review.py --list-tasks
-../../.venv/bin/python ai_review.py --algorithm 烟火 --limit 2 --dry-run
-../../.venv/bin/python ai_review.py --algorithm-id <id> --camera <cam> --start "2026-12-01 00:00:00" --end "2026-12-02 00:00:00"
-../../.venv/bin/python ai_review.py --alert-id <id> --degree 1 --apply   # 仅写这一条
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --list-algorithms          # 列出平台算法
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --list-tasks
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --algorithm 烟火 --limit 2 --dry-run
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --algorithm-id <id> --camera <cam> --start "2026-12-01 00:00:00" --end "2026-12-02 00:00:00"
+/home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --alert-id <id> --degree 1 --apply   # 仅写这一条
 ```
 
 - 默认算法：名称含“烟火/smoke”；找不到则用 `--algorithm`/`--algorithm-id`，仍无则报错并列出可用算法。
