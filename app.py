@@ -82,7 +82,6 @@ async def options():
             "cameras": cams,
             "algorithms": algos,
             "tasks": tasks,
-            "types": sorted({str(r["alert_type"]) for r in rows if r.get("alert_type")}),
         }
     except UpstreamError as e:
         fail(e)

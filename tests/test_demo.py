@@ -34,6 +34,7 @@ ANSWER = {
 
 
 web_seen = []
+web_reject_ids = []
 
 
 @pytest.fixture
@@ -45,6 +46,7 @@ def web(monkeypatch, tmp_path):
 
     seen = web_seen
     seen.clear()
+    web_reject_ids.clear()
 
     def upstream(request):
         path = request.url.path
@@ -95,6 +97,8 @@ def web(monkeypatch, tmp_path):
         assert body.get("log_type") in (None, "video", "image")
         assert "alert_type" not in body
         seen.append(body)
+        if "algorithm_ids" in body and web_reject_ids:
+            return httpx.Response(400)
         rows = [ALARM]
         return httpx.Response(
             200, json={"data": rows, "page_size": body["page_size"], "total": len(rows)}
@@ -128,16 +132,38 @@ def test_options(web):
     assert data["algorithms"] == [{"id": "1", "name": "helmet"}, {"id": "2", "name": "vest"}]
     assert data["tasks"] == [{"id": "j1", "name": "gate"}]
     assert data["cameras"] == [{"id": "A", "name": "A"}]
-    assert data["types"] == ["ppe"]
+    assert "types" not in data
 
 
-def test_alert_type_not_sent_as_log_type(web):
-    assert [r["key"] for r in search(web, alert_type="ppe")] == ["11"]
-    assert search(web, alert_type="other") == []
+def test_log_type_only_video_image(web):
     assert all("log_type" not in b and "alert_type" not in b for b in web_seen)
     assert web.post("/api/alarms/search", json={"log_type": "ppe"}).status_code == 422
     search(web, log_type="video")
     assert web_seen[-1]["log_type"] == "video"
+
+
+def test_algorithm_id_and_name_match(web):
+    assert [r["key"] for r in search(web, algorithm_id="1", algorithm_name="helmet")] == ["11"]
+    assert [r["key"] for r in search(web, algorithm_name="helmet")] == ["11"]
+    assert search(web, algorithm_id="2", algorithm_name="vest") == []
+    assert web_seen[0]["algorithm_ids"] == [1]
+
+
+def test_algorithm_ids_400_falls_back_local(web):
+    web_reject_ids.append(1)
+    assert [r["key"] for r in search(web, algorithm_id="1", algorithm_name="helmet")] == ["11"]
+    assert "algorithm_ids" in web_seen[0] and "algorithm_ids" not in web_seen[1]
+
+
+def test_task_id_and_name(web):
+    assert [r["key"] for r in search(web, task_name="gate")] == ["11"]
+    assert search(web, task_id="zzz", task_name="other") == []
+    assert web_seen[-1]["analysis_job_ids"] == ["zzz"]
+
+
+def test_no_alert_type_filter(web):
+    assert [r["key"] for r in search(web, alert_type="other")] == ["11"]
+    assert 'id="type"' not in web.get("/").text
 
 
 def test_algorithm_and_task_filters(web):
@@ -153,7 +179,6 @@ def test_search_filters(web):
         limit=3,
         camera="A",
         algorithm="helmet",
-        alert_type="ppe",
         start_date="2026-12-01 00:00:00",
         end_date="2026-12-03 00:00:00",
     )
@@ -161,7 +186,7 @@ def test_search_filters(web):
 
 
 @pytest.mark.parametrize(
-    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"alert_type": "other"}, {"task": "x"}]
+    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"task": "x"}]
 )
 def test_empty(web, filters):
     assert search(web, **filters) == []
@@ -218,7 +243,7 @@ def test_thresholds(score, verdict):
 def test_total_and_empty_ok(web):
     data = web.post("/api/alarms/search", json={"limit": 3}).json()
     assert data["total"] == 1 and data["items"][0]["ai"] is None
-    empty = web.post("/api/alarms/search", json={"alert_type": "none"})
+    empty = web.post("/api/alarms/search", json={"camera": "none"})
     assert empty.status_code == 200 and empty.json()["items"] == []
 
 
@@ -302,3 +327,13 @@ def test_image_rejects_non_jpeg(web):
 
     with pytest.raises(UpstreamError):
         asyncio.run(run())
+
+
+def test_row_matches_dict_algorithms():
+    from crip import row_matches
+    from models import Search
+
+    row = {"algorithms": [{"algorithm_id": 7, "algorithm_name": "smoke"}]}
+    assert row_matches(row, Search(algorithm_id="7"))
+    assert row_matches(row, Search(algorithm_name="smoke"))
+    assert not row_matches(row, Search(algorithm_id="8", algorithm_name="fire"))

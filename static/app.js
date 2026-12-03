@@ -69,8 +69,12 @@ function select(row) {
 
 async function load() {
     const query = {limit: Number($('limit').value)};
-    for (const [field, id] of Object.entries({start_date: 'start', end_date: 'end', camera: 'camera', algorithm: 'algorithm', task: 'task', alert_type: 'type'})) {
+    for (const [field, id] of Object.entries({start_date: 'start', end_date: 'end', camera: 'camera', algorithm_id: 'algorithm', task_id: 'task'})) {
         if ($(id).value.trim()) query[field] = $(id).value.trim();
+    }
+    for (const [field, id] of Object.entries({algorithm_name: 'algorithm', task_name: 'task'})) {
+        const option = $(id).selectedOptions[0];
+        if (option && option.value && option.dataset.name) query[field] = option.dataset.name;
     }
     const data = await api('/api/alarms/search', 'POST', query);
     items = data.items;
@@ -113,9 +117,14 @@ function keyStatus() {
     $('key-status').textContent = configured || sessionStorage.getItem('typesafe') ? 'TypeSafe 已配置' : 'TypeSafe 未配置';
 }
 
-function fillSelect(id, values, byName) {
+function fillSelect(id, values) {
     const rows = values.map(v => typeof v === 'string' ? {id: v, name: v} : v).filter(v => v && v.id);
-    $(id).replaceChildren(new Option('全部', ''), ...rows.map(v => new Option(v.name || v.id, byName ? v.name || v.id : v.id)));
+    $(id).replaceChildren(new Option('全部', ''), ...rows.map(v => {
+        const name = v.name || v.id;
+        const option = new Option(name === v.id ? name : `${name} (${v.id})`, v.id);
+        option.dataset.name = name;
+        return option;
+    }));
     return rows.length;
 }
 
@@ -142,9 +151,8 @@ run(async () => {
     const options = await api('/api/options');
     const counts = [
         ['摄像头', fillSelect('camera', options.cameras)],
-        ['算法', fillSelect('algorithm', options.algorithms, true)],
-        ['任务', fillSelect('task', options.tasks, true)],
-        ['类型', fillSelect('type', options.types)],
+        ['算法', fillSelect('algorithm', options.algorithms)],
+        ['任务', fillSelect('task', options.tasks)],
     ];
     $('option-counts').textContent = counts.map(([n, c]) => `${n} ${c}`).join(' · ');
 });

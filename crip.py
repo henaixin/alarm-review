@@ -16,7 +16,6 @@ def tags(row):
         str(value)
         for value in (
             row.get("analysis_job_name"),
-            row.get("alert_type"),
             *(row.get("algorithms") or []),
         )
         if value is not None and value != ""
@@ -40,12 +39,16 @@ def _records(payload):
     return []
 
 
-def _items(rows, name_keys):
+ALGORITHM_IDS = ("algorithm_id", "uuid", "id")
+TASK_IDS = ("id", "job_id", "uuid")
+
+
+def _items(rows, name_keys, id_keys=ALGORITHM_IDS):
     """Normalize platform rows to [{id, name}], dropping duplicates and nameless rows."""
     out, seen = [], set()
     for row in rows:
         name = next((row[k] for k in (*name_keys, "name") if row.get(k)), None)
-        ident = next((row[k] for k in ("algorithm_id", "uuid", "id", "job_id") if row.get(k)), name)
+        ident = next((row[k] for k in id_keys if row.get(k)), name)
         if name is None and ident is None:
             continue
         name = str(name if name is not None else ident)
@@ -60,7 +63,11 @@ def _names(values):
     out = set()
     for value in values or []:
         if isinstance(value, dict):
-            out.update(str(v) for k, v in value.items() if v and k in ("id", "uuid", "name"))
+            out.update(
+                str(v)
+                for k, v in value.items()
+                if v and k in ("algorithm_id", "id", "uuid", "algorithm_name", "name")
+            )
         elif value not in (None, ""):
             out.add(str(value))
     return out
@@ -71,13 +78,18 @@ def row_matches(row, query):
         str(row.get(n, "")) for n in ("camera_uuid", "camera_id", "camera_name")
     }:
         return False
-    if query.algorithm and query.algorithm not in _names(row.get("algorithms")):
+    wanted = {v for v in (query.algorithm, query.algorithm_id, query.algorithm_name) if v}
+    if wanted and not wanted & _names(row.get("algorithms")):
         return False
-    if query.task and query.task not in {
+    wanted = {v for v in (query.task, query.task_id, query.task_name) if v}
+    jobs = {
         str(row.get(n, "")) for n in ("analysis_job_name", "analysis_job_id", "analysis_job_uuid")
-    }:
-        return False
-    return not (query.alert_type and query.alert_type != str(row.get("alert_type", "")))
+    }
+    return not wanted or bool(wanted & jobs)
+
+
+def _server_id(value):
+    return int(value) if value.isdigit() else value
 
 
 def is_jpeg(content):
@@ -161,10 +173,30 @@ class Crip:
             value = getattr(query, name)
             if value:
                 body[name] = value
+        algorithm = query.algorithm_id or query.algorithm
+        if algorithm:
+            body["algorithm_ids"] = [_server_id(algorithm)]
+        task = query.task_id or query.task
+        if task:
+            body["analysis_job_ids"] = [_server_id(task)]
+        filtered = bool(
+            algorithm or task or query.camera or query.algorithm_name or query.task_name
+        )
+        max_pages = 200 if filtered else 50
         matches = []
         total = 0
         while True:
-            response = await self.request("POST", "/cb/log/search", json=body)
+            try:
+                response = await self.request("POST", "/cb/log/search", json=body)
+            except UpstreamError as e:
+                if str(e) != "CRIP_REQUEST_HTTP_400" or not (
+                    "algorithm_ids" in body or "analysis_job_ids" in body
+                ):
+                    raise
+                # Platform rejects server-side ids: retry once without them, filter locally.
+                body.pop("algorithm_ids", None)
+                body.pop("analysis_job_ids", None)
+                continue
             payload = response.json()
             page = _records(payload)
             total = payload.get("total", total) if isinstance(payload, dict) else total
@@ -175,11 +207,11 @@ class Crip:
                 if len(matches) == query.limit:
                     return matches, total
             size = payload.get("page_size", 100) if isinstance(payload, dict) else 0
-            # Cap scanning at 50 pages so a rare local filter cannot walk the whole platform log.
+            # Cap scanning (50 pages; 200 when filtering) to bound the walk.
             if (
                 not page
                 or not size
-                or body["current"] >= 50
+                or body["current"] >= max_pages
                 or body["current"] * size >= (total or 0)
             ):
                 return matches, total
@@ -221,7 +253,7 @@ class Crip:
 
     async def tasks(self):
         rows = await self._paged("GET", "/vam/stream/jobs")
-        return _items(rows, ("job_name", "task_name", "analysis_job_name"))
+        return _items(rows, ("job_name", "task_name", "analysis_job_name"), TASK_IDS)
 
     async def image(self, path):
         if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
