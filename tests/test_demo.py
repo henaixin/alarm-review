@@ -1,0 +1,258 @@
+import csv
+import hashlib
+import hmac
+import io
+import json
+from dataclasses import replace
+
+import app as demo
+import httpx
+import pytest
+from config import UA, Config
+from crip import Crip
+from fastapi.testclient import TestClient
+from sm2 import _G
+from store import Store
+from typesafe import parse
+
+JPEG = b"\xff\xd8\xff\xda\xff\xd9"
+ALARM = {
+    "id": 11,
+    "camera_name": "A",
+    "algorithms": ["helmet"],
+    "alert_type": "ppe",
+    "url": "/photo.jpg",
+}
+ANSWER = {
+    "answers": {
+        "target_present": {"noul": 0.97},
+        "target_box": {"box": {"left": 0.1, "top": 0.2, "right": 0.5, "bottom": 0.8}},
+        "scene": {"choice": "target_visible"},
+    }
+}
+
+
+@pytest.fixture
+def web(monkeypatch, tmp_path):
+    config = Config(password="mock-password", fingerprint_key="mock-fingerprint", typesafe_key="")
+    monkeypatch.setattr(demo, "config", config)
+    monkeypatch.setattr(demo, "store", Store(tmp_path / "reviews.sqlite3"))
+    monkeypatch.setattr(demo, "cache", {})
+
+    def upstream(request):
+        path = request.url.path
+        if path == "/um/get_public_key":
+            assert request.headers["user-agent"] == UA
+            assert (
+                request.headers["x-fingerprint"]
+                == hmac.new(b"mock-fingerprint", UA.encode(), hashlib.sha256).hexdigest()
+            )
+            return httpx.Response(200, json={"public_key": "".join(f"{n:064x}" for n in _G)})
+        if path == "/um/user/login":
+            body = json.loads(request.content)
+            assert body["username"] == config.username
+            assert body["password"] != config.password
+            return httpx.Response(200, json={"user_token": "mock-session"})
+        if path == "/v1/systemone":
+            assert request.headers["Authorization"] == "Bearer mock-key"
+            body = json.loads(request.content)
+            assert body["model"] == "jev-1.14.0"
+            assert body["assets"][body["state"]["photo"]]["data_base64"]
+            assert set(body["questions"]) == {"target_present", "target_box", "scene"}
+            return httpx.Response(200, json=ANSWER)
+        assert request.headers["Authorization"] == "Bearer mock-session"
+        if path == "/photo.jpg":
+            return httpx.Response(206, content=JPEG, headers={"content-type": "image/jpeg"})
+        if path == "/usm/camera/list":
+            assert request.url.params["page_size"] == "200"
+            return httpx.Response(200, json={"data": [{"camera_name": "A"}]})
+        assert path == "/cb/log/search" and request.method == "POST"
+        body = json.loads(request.content)
+        assert body["current"] == 1
+        rows = [ALARM] if not body.get("log_type") or body["log_type"] == "ppe" else []
+        return httpx.Response(
+            200, json={"data": rows, "page_size": body["page_size"], "total": len(rows)}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    monkeypatch.setattr(demo, "client", client)
+    monkeypatch.setattr(demo, "crip", Crip(config, client))
+    with TestClient(demo.app) as test_client:
+        yield test_client
+
+
+def search(web, **filters):
+    response = web.post("/api/alarms/search", json=filters)
+    assert response.status_code == 200
+    return response.json()["items"]
+
+
+def test_health(web):
+    assert web.get("/api/health").status_code == 200
+
+
+def test_page(web):
+    page = web.get("/")
+    assert page.status_code == 200
+    assert all(marker in page.text for marker in ("筛选区", "报警列表", 'id="box"'))
+
+
+def test_options(web):
+    assert web.get("/api/options").json()["algorithms"] == ["helmet", "ppe"]
+
+
+def test_search_filters(web):
+    rows = search(
+        web,
+        limit=3,
+        camera="A",
+        algorithm="helmet",
+        log_type="ppe",
+        start_date="2026-12-01 00:00:00",
+        end_date="2026-12-03 00:00:00",
+    )
+    assert [row["key"] for row in rows] == ["11"]
+
+
+@pytest.mark.parametrize(
+    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"log_type": "other"}]
+)
+def test_empty(web, filters):
+    assert search(web, **filters) == []
+
+
+def test_image_cache(web):
+    assert web.get("/api/alarms/11/image").status_code == 404
+    search(web)
+    assert web.get("/api/alarms/11/image").content == JPEG
+    search(web, camera="B")
+    assert web.get("/api/alarms/11/image").status_code == 404
+
+
+def test_missing_key(web):
+    response = web.post("/api/alarms/11/analyze")
+    assert response.status_code == 400
+    assert response.json() == {"error": "TYPESAFE_KEY_REQUIRED"}
+
+
+@pytest.mark.parametrize("source", ["header", "config"])
+def test_analyze(web, monkeypatch, source):
+    search(web)
+    headers = {"X-TypeSafe-Key": "mock-key"} if source == "header" else {}
+    if source == "config":
+        monkeypatch.setattr(demo, "config", replace(demo.config, typesafe_key="mock-key"))
+    result = web.post("/api/alarms/11/analyze", headers=headers).json()
+    assert result["verdict"] == "positive"
+    assert result["box_used"]
+    assert result["confidence"] == 0.97
+    assert result["raw"] == ANSWER
+
+
+def test_review_and_csv(web):
+    search(web)
+    review = web.post(
+        "/api/alarms/11/review", json={"verdict": "negative", "note": "误触发"}
+    ).json()
+    assert search(web)[0]["review"] == review
+    assert web.get("/api/reviews").json() == [review]
+    text = web.get("/api/export.csv").text
+    assert "11" in text and "negative" in text and "误触发" in text and "ppe" in text
+
+
+@pytest.mark.parametrize(
+    ("score", "verdict"), [(0.3, "negative"), (0.5, "uncertain"), (0.7, "positive")]
+)
+def test_thresholds(score, verdict):
+    payload = {"answers": {**ANSWER["answers"], "target_present": {"noul": score}}}
+    result = parse(payload, Config(positive=0.7, negative=0.3))
+    assert result["verdict"] == verdict
+    assert result["box_used"] == (verdict == "positive")
+
+
+def test_total_and_empty_ok(web):
+    data = web.post("/api/alarms/search", json={"limit": 3}).json()
+    assert data["total"] == 1 and data["items"][0]["ai"] is None
+    empty = web.post("/api/alarms/search", json={"log_type": "none"})
+    assert empty.status_code == 200 and empty.json()["items"] == []
+
+
+def test_ai_persisted_and_exported(web):
+    search(web, limit=3)
+    web.post("/api/alarms/11/analyze", headers={"X-TypeSafe-Key": "mock-key"})
+    item = search(web)[0]
+    assert item["ai"]["verdict"] == "positive" and item["ai"]["ai_at"]
+    web.post("/api/alarms/11/review", json={"verdict": "positive", "note": "ok"})
+    item = search(web)[0]
+    assert item["ai"]["box_used"] and item["review"]["note"] == "ok"
+    row = next(csv.DictReader(io.StringIO(web.get("/api/export.csv").text.lstrip("\ufeff"))))
+    assert row["ai_verdict"] == "positive" and row["verdict"] == "positive"
+    assert row["camera"] == "A" and row["algorithms"] == "helmet"
+
+
+def test_review_not_cached(web):
+    assert web.post("/api/alarms/99/review", json={"verdict": "positive"}).status_code == 404
+
+
+def test_store_upsert(tmp_path):
+    from models import Review
+
+    store = Store(tmp_path / "s.sqlite3")
+    store.save("k", Review(verdict="positive", note="a"))
+    store.save("k", Review(verdict="negative", note="b"))
+    store.save_ai("k", {"verdict": "uncertain"})
+    state = store.state()["k"]
+    assert state["review"]["verdict"] == "negative" and state["ai"]["verdict"] == "uncertain"
+    assert len(store.list()) == 1
+
+
+def test_negative_confidence_and_box_unused():
+    payload = {"answers": {**ANSWER["answers"], "target_present": {"noul": 0.1}}}
+    result = parse(payload, Config())
+    assert result["verdict"] == "negative"
+    assert result["confidence"] == pytest.approx(0.9)
+    assert result["box"] and not result["box_used"]
+
+
+def test_fingerprint_constant_default():
+    from config import FINGERPRINT_SECRET
+
+    assert Config().fingerprint_key == FINGERPRINT_SECRET
+
+
+def test_typesafe_instructions_reference_state():
+    import asyncio
+
+    from typesafe import analyze
+
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=ANSWER)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await analyze(client, Config(), "k", JPEG, "desc")
+
+    asyncio.run(run())
+    for question in seen["questions"].values():
+        assert "{alarm}" in question["instructions"] and "{photo}" in question["instructions"]
+    assert seen["state"]["alarm"] == "desc"
+
+
+def test_image_rejects_non_jpeg(web):
+    import asyncio
+
+    from crip import UpstreamError
+
+    async def bad(request):
+        return httpx.Response(200, content=b"nope", headers={"content-type": "image/jpeg"})
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(bad))
+        crip = Crip(Config(password="p"), client)
+        crip.token = "t"
+        await crip.image("/x.jpg")
+
+    with pytest.raises(UpstreamError):
+        asyncio.run(run())
