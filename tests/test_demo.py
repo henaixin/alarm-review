@@ -354,9 +354,71 @@ def test_update_status_fallback_body():
 
     assert asyncio.run(go()).status_code == 200
     assert calls == [
+        ("/gq/log/archived", ["archived", "degree", "snowflake_id_list"]),
         ("/gq/log/archived", ["archived", "degree", "ids"]),
         ("/gq/log/archived", ["alert_ids", "archived", "degree"]),
     ]
+
+
+def test_update_status_prefers_id_over_alert_id():
+    import asyncio
+
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, text="ok")
+
+    async def go():
+        c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        c.token = "t"
+        return await c.update_status({"id": 7, "alert_id": 5}, degree=1, path="/gq/log/archived")
+
+    assert asyncio.run(go()).status_code == 200
+    assert bodies[0]["snowflake_id_list"] == [7]
+
+
+def test_update_status_uses_data_id_when_present():
+    import asyncio
+
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, text="ok")
+
+    async def go():
+        c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        c.token = "t"
+        return await c.update_status(
+            {"id": 7, "alert_id": 5, "data_id": 9}, degree=1, path="/gq/log/archived"
+        )
+
+    assert asyncio.run(go()).status_code == 200
+    assert bodies[0]["snowflake_id_list"] == [9]
+
+
+def test_search_total_alert_id_prefers_id():
+    import asyncio
+
+    from models import Search
+
+    rows = [
+        {"id": 8, "alert_id": 7, "algorithms": ["helmet"]},
+        {"id": 7, "alert_id": 5, "algorithms": ["helmet"]},
+    ]
+
+    def handler(request):
+        return httpx.Response(200, json={"data": rows, "page_size": 200, "total": 2})
+
+    async def go():
+        c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        c.token = "t"
+        return await c.search_total(Search(limit=5), alert_id="7")
+
+    matches, total = asyncio.run(go())
+    assert [row["id"] for row in matches] == [7]
+    assert total == 2
 
 
 def test_ai_review_pick_algorithm():

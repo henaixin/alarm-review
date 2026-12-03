@@ -92,16 +92,17 @@ async def run(args, config=None, client=None):
             task=args.task,
         )
         print(f"scan up to {args.max_pages} pages...")
-        rows, total = await crip.search_total(search)
+        rows, total = await crip.search_total(search, alert_id=args.alert_id)
         if args.alert_id:
-            rows = [r for r in rows if str(r.get("alert_id") or r.get("id")) == args.alert_id]
+            rows = [r for r in rows if str(r.get("id") or r.get("alert_id")) == args.alert_id]
         print(f"total={total} fetched={len(rows)} mode={'apply' if args.apply else 'dry-run'}")
         if args.apply and (not args.alert_id or len(rows) != 1):
             print("--apply requires --alert-id matching exactly one fetched alarm")
             return 2
         for row in rows:
             head = [
-                row.get("alert_id") or row.get("id"),
+                f"id={row.get('id')}",
+                f"alert_id={row.get('alert_id')}",
                 row.get("created_at") or row.get("timepoint"),
                 row.get("camera_name"),
                 row.get("alert_type"),

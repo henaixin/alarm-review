@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+from dataclasses import dataclass, field
 
 import httpx
 from config import UA
@@ -9,6 +10,12 @@ from sm2 import sm2_encrypt_b64
 
 class UpstreamError(Exception):
     pass
+
+
+@dataclass
+class SearchStats:
+    scanned: int = 0
+    alert_types: dict[str, None] = field(default_factory=dict)
 
 
 def tags(row):
@@ -73,6 +80,10 @@ def _names(values):
     return out
 
 
+def _algorithm_label(value):
+    return "烟火" if value in ("烟火识别", "烟火检测") else value
+
+
 def row_matches(row, query):
     if query.camera and query.camera not in {
         str(row.get(n, "")) for n in ("camera_uuid", "camera_id", "camera_name")
@@ -81,10 +92,17 @@ def row_matches(row, query):
     wanted = {v for v in (query.algorithm, query.algorithm_id, query.algorithm_name) if v}
     have = _names(row.get("algorithms"))
     have.update(
-        str(row.get(k, ""))
+        str(row[k])
         for k in ("alert_type", "analysis_job_name", "analysis_job_id", "analysis_job_uuid")
+        if row.get(k) not in (None, "")
     )
-    if wanted and not wanted & have:
+    labels = {_algorithm_label(value) for value in have}
+    if wanted and not any(
+        value in have if value.isdigit() else
+        any(label in candidate or candidate in label for candidate in labels)
+        for value in wanted
+        for label in (_algorithm_label(value),)
+    ):
         return False
     wanted = {v for v in (query.task, query.task_id, query.task_name) if v}
     jobs = {
@@ -171,56 +189,100 @@ class Crip:
     async def search(self, query):
         return (await self.search_total(query))[0]
 
-    async def search_total(self, query):
+    async def search_total(self, query, *, stats=None, alert_id=None):
         """Return (matched rows, platform total of unfiltered log entries)."""
-        body = {"current": 1, "page_size": 100}
+        algorithm = query.algorithm_id or query.algorithm
+        task = query.task_id or query.task
+        filtered = bool(
+            algorithm or task or query.camera or query.algorithm_name or query.task_name or alert_id
+        )
+        body = {"page_size": 200 if filtered else 100}
         for name in ("start_date", "end_date", "log_type"):
             value = getattr(query, name)
             if value:
                 body[name] = value
-        algorithm = query.algorithm_id or query.algorithm
-        if algorithm:
+        if query.algorithm_id or (algorithm and algorithm.isdigit()):
             body["algorithm_ids"] = [_server_id(algorithm)]
-        task = query.task_id or query.task
         if task:
             body["analysis_job_ids"] = [_server_id(task)]
-        filtered = bool(
-            algorithm or task or query.camera or query.algorithm_name or query.task_name
-        )
-        max_pages = getattr(query, "max_pages", 200) if filtered else 50
+
         matches = []
-        total = 0
-        while True:
-            try:
-                response = await self.request("POST", "/cb/log/search", json=body)
-            except UpstreamError as e:
-                if str(e) != "CRIP_REQUEST_HTTP_400" or not (
-                    "algorithm_ids" in body or "analysis_job_ids" in body
-                ):
-                    raise
-                # Platform rejects server-side ids: retry once without them, filter locally.
-                body.pop("algorithm_ids", None)
-                body.pop("analysis_job_ids", None)
-                continue
-            payload = response.json()
-            page = _records(payload)
-            total = payload.get("total", total) if isinstance(payload, dict) else total
+        semaphore = asyncio.Semaphore(8)
+
+        async def fetch(page_number):
+            async with semaphore:
+                response = await self.request(
+                    "POST", "/cb/log/search", json={**body, "current": page_number}
+                )
+            return response.json()
+
+        def collect(page):
+            if stats is not None:
+                stats.scanned += 1
             for row in page:
-                if not isinstance(row, dict) or not row_matches(row, query):
+                if stats is not None and len(stats.alert_types) < 20 and row.get("alert_type"):
+                    stats.alert_types[str(row["alert_type"])] = None
+                if alert_id and str(row.get("id") or row.get("alert_id")) != alert_id:
+                    continue
+                if not row_matches(row, query):
                     continue
                 matches.append(row)
-                if len(matches) == query.limit:
-                    return matches, total
-            size = payload.get("page_size", 100) if isinstance(payload, dict) else 0
-            # Cap scanning (50 pages; 200 when filtering) to bound the walk.
-            if (
-                not page
-                or not size
-                or body["current"] >= max_pages
-                or body["current"] * size >= (total or 0)
+                if len(matches) == limit:
+                    return True
+            return False
+
+        limit = 1 if alert_id else query.limit
+        try:
+            payload = await fetch(1)
+        except UpstreamError as e:
+            if str(e) != "CRIP_REQUEST_HTTP_400" or not (
+                "algorithm_ids" in body or "analysis_job_ids" in body
             ):
-                return matches, total
-            body["current"] += 1
+                raise
+            body.pop("algorithm_ids", None)
+            body.pop("analysis_job_ids", None)
+            payload = await fetch(1)
+
+        total = payload.get("total", 0) if isinstance(payload, dict) else 0
+        size = payload.get("page_size", body["page_size"]) if isinstance(payload, dict) else 0
+        page = _records(payload)
+        if collect(page) or not size:
+            return matches, total
+
+        if not filtered:
+            for current in range(2, 51):
+                if not page or (current - 1) * size >= (total or 0):
+                    break
+                payload = await fetch(current)
+                page = _records(payload)
+                if isinstance(payload, dict):
+                    total = payload.get("total", total)
+                    size = payload.get("page_size", body["page_size"])
+                else:
+                    size = 0
+                if collect(page) or not size:
+                    break
+            return matches, total
+
+        last_page = min(query.max_pages, ((total or 0) + size - 1) // size)
+        pending = {
+            current: asyncio.create_task(fetch(current))
+            for current in range(2, min(last_page, 9) + 1)
+        }
+        try:
+            for current in range(2, last_page + 1):
+                payload = await pending[current]
+                del pending[current]
+                if collect(_records(payload)):
+                    break
+                if current + 8 <= last_page:
+                    pending[current + 8] = asyncio.create_task(fetch(current + 8))
+        finally:
+            for task in pending.values():
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending.values(), return_exceptions=True)
+        return matches, total
 
     async def _paged(self, method, path):
         rows = []
@@ -262,24 +324,32 @@ class Crip:
 
     async def update_status(self, row, degree=None, archived=None, path=None):
         """Write status for ONE alert; tries path/body variants, returns first success."""
-        ident = row.get("alert_id") or row.get("id")
+        ident = row.get("id") or row.get("alert_id")
         if ident is None:
             raise UpstreamError("ALERT_ID_REQUIRED")
+        # The platform archived/handle APIs key on the snowflake data_id, not the log id.
+        snowflake = row.get("data_id") or ident
         extra = {}
         if degree is not None:
             extra["degree"] = degree
         extra["archived"] = 1 if archived is None else archived
+        bodies = [
+            {"snowflake_id_list": [snowflake], **extra},
+            {"ids": [ident], **extra},
+            {"alert_ids": [ident], **extra},
+        ]
         paths = [path] if path else ["/gq/log/archived", "/cb/log/archived"]
         last = "no attempt"
         for p in paths:
-            for field in ("ids", "alert_ids"):
+            for body in bodies:
                 token = await self.session()
                 response = await self.client.post(
                     self.config.base + p,
                     headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
-                    json={field: [ident], **extra},
+                    json=body,
                 )
-                last = f"{p} {field} HTTP {response.status_code}: {response.text[:500]}"
+                keys = ", ".join(sorted(body))
+                last = f"{p} {keys} HTTP {response.status_code}: {response.text[:500]}"
                 print(f"status-write {last}")
                 if response.is_success:
                     return response
