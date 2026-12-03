@@ -1,12 +1,12 @@
 # Alarm Review 技术笔记
 
-> 行号基于 commit c904e65 之后的 `main`，改代码后请重新核对。
+> 行号基于 commit 83e0ab8 的 `main`，改代码后请重新核对。
 
 ## 1 项目定位与当前状态
 
 - 独立应用：CRIP 平台告警的 AI 复核工具（FastAPI Web + CLI），**未并入 coglink**，**暂停开发**。
 - 原位于 coglink-py 的 `demo/alarm_review`，现迁出为 `/home/corerain/env/DevForge/products/alarm-review`。
-- `config.py` 中 `FINGERPRINT_SECRET` 原注释指向 `../../src/coglink/actions/crip_call.py`，脱离 coglink 后该相对路径失效（`tools/live_probe.py` 同样依赖该路径）。
+- `config.py` 中 `FINGERPRINT_SECRET` 原注释曾指向 coglink 相对路径，迁出后已改为应用常量，`tools/live_probe.py` 也改为直接读 `config` 常量。
 
 ## 2 架构与数据流
 
