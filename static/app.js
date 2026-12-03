@@ -69,7 +69,7 @@ function select(row) {
 
 async function load() {
     const query = {limit: Number($('limit').value)};
-    for (const [field, id] of Object.entries({start_date: 'start', end_date: 'end', camera: 'camera', algorithm: 'algorithm', log_type: 'type'})) {
+    for (const [field, id] of Object.entries({start_date: 'start', end_date: 'end', camera: 'camera', algorithm: 'algorithm', task: 'task', alert_type: 'type'})) {
         if ($(id).value.trim()) query[field] = $(id).value.trim();
     }
     const data = await api('/api/alarms/search', 'POST', query);
@@ -113,8 +113,10 @@ function keyStatus() {
     $('key-status').textContent = configured || sessionStorage.getItem('typesafe') ? 'TypeSafe 已配置' : 'TypeSafe 未配置';
 }
 
-function fillOptions(id, values) {
-    $(id).replaceChildren(...values.filter(Boolean).map(value => new Option(value)));
+function fillSelect(id, values, byName) {
+    const rows = values.map(v => typeof v === 'string' ? {id: v, name: v} : v).filter(v => v && v.id);
+    $(id).replaceChildren(new Option('全部', ''), ...rows.map(v => new Option(v.name || v.id, byName ? v.name || v.id : v.id)));
+    return rows.length;
 }
 
 $('fetch').onclick = () => run(load);
@@ -138,7 +140,11 @@ run(async () => {
     $('status').textContent = health.platform_configured ? '平台已配置' : '平台未配置';
     if (!health.platform_configured) return;
     const options = await api('/api/options');
-    fillOptions('cameras', options.cameras.map(row => row.camera_name || row.camera_uuid || row.camera_id));
-    fillOptions('algorithms', options.algorithms);
-    fillOptions('types', options.types);
+    const counts = [
+        ['摄像头', fillSelect('camera', options.cameras)],
+        ['算法', fillSelect('algorithm', options.algorithms, true)],
+        ['任务', fillSelect('task', options.tasks, true)],
+        ['类型', fillSelect('type', options.types)],
+    ];
+    $('option-counts').textContent = counts.map(([n, c]) => `${n} ${c}`).join(' · ');
 });

@@ -39,21 +39,50 @@ async def health():
     }
 
 
+def camera_items(cams):
+    out = []
+    for c in cams:
+        name = c.get("camera_name") or c.get("name") or c.get("camera_uuid") or c.get("camera_id")
+        ident = c.get("camera_uuid") or c.get("uuid") or c.get("camera_id") or c.get("id") or name
+        if ident:
+            out.append({"id": str(ident), "name": str(name or ident)})
+    return out
+
+
+def derived(rows, keys):
+    names = set()
+    for r in rows:
+        for k in keys:
+            v = r.get(k)
+            for x in v if isinstance(v, list) else [v]:
+                if isinstance(x, dict):
+                    x = x.get("name") or x.get("id")
+                if x:
+                    names.add(str(x))
+    return [{"id": n, "name": n} for n in sorted(names)]
+
+
 @app.get("/api/options")
 async def options():
     try:
         rows = await crip.search(Search(limit=100))
-        cams = await crip.cameras()
-        tags = {
-            str(x)
-            for r in rows
-            for x in [r.get("analysis_job_name"), r.get("alert_type"), *(r.get("algorithms") or [])]
-            if x
-        }
+        cams = camera_items(await crip.cameras())
+        try:
+            algos = await crip.algorithms()
+        except UpstreamError:
+            algos = []
+        try:
+            tasks = await crip.tasks()
+        except UpstreamError:
+            tasks = []
+        # Fallback: derive from recent logs when the platform list is empty/unavailable.
+        algos = algos or derived(rows, ["algorithms"])
+        tasks = tasks or derived(rows, ["analysis_job_name"])
         return {
             "cameras": cams,
-            "algorithms": sorted(tags),
-            "types": sorted({str(r.get("alert_type", "")) for r in rows}),
+            "algorithms": algos,
+            "tasks": tasks,
+            "types": sorted({str(r["alert_type"]) for r in rows if r.get("alert_type")}),
         }
     except UpstreamError as e:
         fail(e)

@@ -18,9 +18,11 @@
     <section class="filters" aria-label="筛选区">
         <label>开始时间<input id="start" placeholder="YYYY-MM-DD HH:MM:SS"></label>
         <label>结束时间<input id="end" placeholder="YYYY-MM-DD HH:MM:SS"></label>
-        <label>摄像头<input id="camera" list="cameras"><datalist id="cameras"></datalist></label>
-        <label>算法 / 任务<input id="algorithm" list="algorithms"><datalist id="algorithms"></datalist></label>
-        <label>报警类型<input id="type" list="types"><datalist id="types"></datalist></label>
+        <label>摄像头<select id="camera"><option value="">全部</option></select></label>
+        <label>算法<select id="algorithm"><option value="">全部</option></select></label>
+        <label>任务<select id="task"><option value="">全部</option></select></label>
+        <label>报警类型<select id="type"><option value="">全部</option></select></label>
+        <span id="option-counts"></span>
         <label>数量<select id="limit"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label>
         <button id="fetch">拉取</button>
     </section>

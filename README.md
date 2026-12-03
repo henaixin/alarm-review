@@ -43,9 +43,15 @@ export CRIP_PASSWORD='...'
 
 ## 平台筛选
 
-`start_date`/`end_date`（`YYYY-MM-DD HH:MM:SS`）与 `log_type` 由平台过滤；`camera`
-（uuid/id/名称）和 `algorithm`（任务名/类型/算法）在本地对返回记录过滤，并持续翻页直到凑满 `limit`（1–100）。
-空结果返回 200 与空列表；`total` 为平台总数。
+平台只收 `start_date`/`end_date`（`YYYY-MM-DD HH:MM:SS`）与可选 `log_type`（仅 `video`/`image`）。
+**报警类型 `alert_type` 不再作为平台 `log_type` 发送**（此前会导致平台 502）；`camera`（uuid/id/名称）、
+`algorithm`、`task`（任务名/id）、`alert_type` 均在本地对返回记录过滤。每次搜索按每页 100 条最多扫描 50 页，
+凑满 `limit`（1–100）即停。空结果返回 200 与空列表；`total` 为平台总数；上游失败返回 502 并带 upstream 错误。
+
+下拉选项来自平台真实接口（`GET /api/options`）：摄像头 `GET /usm/camera/list`，算法
+`/am/algorithm/installed/list`（失败/为空再试 `/am/algorithm/library/list`；实测平台要求 GET，POST 返回 405，
+代码先 GET 再 POST），任务 `GET /vam/stream/jobs`，均 `current=1&page_size=200` 并翻页；
+返回 `{id,name}`，接口失败或为空时回退为从最近 100 条日志派生。报警类型取自最近日志去重。
 
 ## API
 

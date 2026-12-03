@@ -21,6 +21,7 @@ ALARM = {
     "camera_name": "A",
     "algorithms": ["helmet"],
     "alert_type": "ppe",
+    "analysis_job_name": "gate",
     "url": "/photo.jpg",
 }
 ANSWER = {
@@ -32,12 +33,18 @@ ANSWER = {
 }
 
 
+web_seen = []
+
+
 @pytest.fixture
 def web(monkeypatch, tmp_path):
     config = Config(password="mock-password", fingerprint_key="mock-fingerprint", typesafe_key="")
     monkeypatch.setattr(demo, "config", config)
     monkeypatch.setattr(demo, "store", Store(tmp_path / "reviews.sqlite3"))
     monkeypatch.setattr(demo, "cache", {})
+
+    seen = web_seen
+    seen.clear()
 
     def upstream(request):
         path = request.url.path
@@ -66,10 +73,29 @@ def web(monkeypatch, tmp_path):
         if path == "/usm/camera/list":
             assert request.url.params["page_size"] == "200"
             return httpx.Response(200, json={"data": [{"camera_name": "A"}]})
+        if path == "/am/algorithm/installed/list":
+            if request.method != "GET":
+                return httpx.Response(405)
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": 1, "algorithm_name": "helmet"}, {"id": 2, "name": "vest"}],
+                    "total": 2,
+                },
+            )
+        if path == "/vam/stream/jobs":
+            assert request.method == "GET" and request.url.params["page_size"] == "200"
+            return httpx.Response(
+                200,
+                json={"result": {"data": [{"id": "j1", "job_name": "gate"}]}},
+            )
         assert path == "/cb/log/search" and request.method == "POST"
         body = json.loads(request.content)
         assert body["current"] == 1
-        rows = [ALARM] if not body.get("log_type") or body["log_type"] == "ppe" else []
+        assert body.get("log_type") in (None, "video", "image")
+        assert "alert_type" not in body
+        seen.append(body)
+        rows = [ALARM]
         return httpx.Response(
             200, json={"data": rows, "page_size": body["page_size"], "total": len(rows)}
         )
@@ -98,7 +124,27 @@ def test_page(web):
 
 
 def test_options(web):
-    assert web.get("/api/options").json()["algorithms"] == ["helmet", "ppe"]
+    data = web.get("/api/options").json()
+    assert data["algorithms"] == [{"id": "1", "name": "helmet"}, {"id": "2", "name": "vest"}]
+    assert data["tasks"] == [{"id": "j1", "name": "gate"}]
+    assert data["cameras"] == [{"id": "A", "name": "A"}]
+    assert data["types"] == ["ppe"]
+
+
+def test_alert_type_not_sent_as_log_type(web):
+    assert [r["key"] for r in search(web, alert_type="ppe")] == ["11"]
+    assert search(web, alert_type="other") == []
+    assert all("log_type" not in b and "alert_type" not in b for b in web_seen)
+    assert web.post("/api/alarms/search", json={"log_type": "ppe"}).status_code == 422
+    search(web, log_type="video")
+    assert web_seen[-1]["log_type"] == "video"
+
+
+def test_algorithm_and_task_filters(web):
+    assert len(search(web, algorithm="helmet")) == 1
+    assert search(web, algorithm="vest") == []
+    assert len(search(web, task="gate")) == 1
+    assert search(web, task="nope") == []
 
 
 def test_search_filters(web):
@@ -107,7 +153,7 @@ def test_search_filters(web):
         limit=3,
         camera="A",
         algorithm="helmet",
-        log_type="ppe",
+        alert_type="ppe",
         start_date="2026-12-01 00:00:00",
         end_date="2026-12-03 00:00:00",
     )
@@ -115,7 +161,7 @@ def test_search_filters(web):
 
 
 @pytest.mark.parametrize(
-    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"log_type": "other"}]
+    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"alert_type": "other"}, {"task": "x"}]
 )
 def test_empty(web, filters):
     assert search(web, **filters) == []
@@ -172,7 +218,7 @@ def test_thresholds(score, verdict):
 def test_total_and_empty_ok(web):
     data = web.post("/api/alarms/search", json={"limit": 3}).json()
     assert data["total"] == 1 and data["items"][0]["ai"] is None
-    empty = web.post("/api/alarms/search", json={"log_type": "none"})
+    empty = web.post("/api/alarms/search", json={"alert_type": "none"})
     assert empty.status_code == 200 and empty.json()["items"] == []
 
 

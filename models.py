@@ -13,7 +13,9 @@ class Search(BaseModel):
     end_date: str | None = None
     camera: str | None = None
     algorithm: str | None = None
-    log_type: str | None = None
+    task: str | None = None
+    alert_type: str | None = None
+    log_type: Literal["video", "image"] | None = None
 
     @field_validator("start_date", "end_date")
     @classmethod
