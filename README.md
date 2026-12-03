@@ -83,3 +83,21 @@ Live smoke（只读；口令取自 `/tmp/crip_test.env` 第一行 `CRIP_PASSWORD
 - TypeSafe 图片需 280–1568 像素范围，超出可能被拒或效果差。
 - 无 Key 时 AI 不可用；真实模型调用尚未验证，仅 mock 测试。
 - Demo 未并入 coglink。
+
+## 脚本用法（ai_review.py）
+
+不启动 Web，直接命令行复核：拉取报警 → 取图 → TypeSafe 判定正报/误报与 Box → 可选写回平台状态。
+需要环境变量 `CRIP_PASSWORD`、`TYPESAFE_API_KEY`（无 Key 时仍拉取并打印 `TYPESAFE_KEY_REQUIRED`，且拒绝 `--apply`）。
+
+```bash
+../../.venv/bin/python ai_review.py --list-algorithms          # 列出平台算法
+../../.venv/bin/python ai_review.py --list-tasks
+../../.venv/bin/python ai_review.py --algorithm 烟火 --limit 2 --dry-run
+../../.venv/bin/python ai_review.py --algorithm-id <id> --camera <cam> --start "2026-12-01 00:00:00" --end "2026-12-02 00:00:00"
+../../.venv/bin/python ai_review.py --alert-id <id> --degree 1 --apply   # 仅写这一条
+```
+
+- 默认算法：名称含“烟火/smoke”；找不到则用 `--algorithm`/`--algorithm-id`，仍无则报错并列出可用算法。
+- `--dry-run` 为默认，只读；只有 `--apply` 才写平台，且必须配合 `--alert-id` 且只匹配一条（不做批量写）。
+- 状态接口默认依次 `POST /gq/log/archived`、`/cb/log/archived`，body 先 `{"ids":[id],"degree":1|2,"archived":1}`，
+  失败再试 `{"alert_ids":[...]}`；用 `--status-path` 覆盖路径。`--degree 1|2` 可手工指定（不指定则正报=1、误报=2、存疑不写）。

@@ -255,6 +255,31 @@ class Crip:
         rows = await self._paged("GET", "/vam/stream/jobs")
         return _items(rows, ("job_name", "task_name", "analysis_job_name"), TASK_IDS)
 
+    async def update_status(self, row, degree=None, archived=None, path=None):
+        """Write status for ONE alert; tries path/body variants, returns first success."""
+        ident = row.get("alert_id") or row.get("id")
+        if ident is None:
+            raise UpstreamError("ALERT_ID_REQUIRED")
+        extra = {}
+        if degree is not None:
+            extra["degree"] = degree
+        extra["archived"] = 1 if archived is None else archived
+        paths = [path] if path else ["/gq/log/archived", "/cb/log/archived"]
+        last = "no attempt"
+        for p in paths:
+            for field in ("ids", "alert_ids"):
+                token = await self.session()
+                response = await self.client.post(
+                    self.config.base + p,
+                    headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
+                    json={field: [ident], **extra},
+                )
+                last = f"{p} {field} HTTP {response.status_code}: {response.text[:500]}"
+                print(f"status-write {last}")
+                if response.is_success:
+                    return response
+        raise UpstreamError(f"CRIP_STATUS_FAILED {last}")
+
     async def image(self, path):
         if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
             raise UpstreamError("CRIP_IMAGE_URL_INVALID")

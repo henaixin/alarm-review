@@ -185,9 +185,7 @@ def test_search_filters(web):
     assert [row["key"] for row in rows] == ["11"]
 
 
-@pytest.mark.parametrize(
-    "filters", [{"camera": "B"}, {"algorithm": "other"}, {"task": "x"}]
-)
+@pytest.mark.parametrize("filters", [{"camera": "B"}, {"algorithm": "other"}, {"task": "x"}])
 def test_empty(web, filters):
     assert search(web, **filters) == []
 
@@ -337,3 +335,33 @@ def test_row_matches_dict_algorithms():
     assert row_matches(row, Search(algorithm_id="7"))
     assert row_matches(row, Search(algorithm_name="smoke"))
     assert not row_matches(row, Search(algorithm_id="8", algorithm_name="fire"))
+
+
+def test_update_status_fallback_body():
+    import asyncio
+
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((request.url.path, sorted(body)))
+        return httpx.Response(200 if "alert_ids" in body else 400, text="x")
+
+    async def go():
+        c = Crip(Config(password="p"), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        c.token = "t"
+        return await c.update_status({"alert_id": 5}, degree=1, path="/gq/log/archived")
+
+    assert asyncio.run(go()).status_code == 200
+    assert calls == [
+        ("/gq/log/archived", ["archived", "degree", "ids"]),
+        ("/gq/log/archived", ["alert_ids", "archived", "degree"]),
+    ]
+
+
+def test_ai_review_pick_algorithm():
+    import ai_review
+
+    args = ai_review.parser().parse_args([])
+    assert ai_review.pick_algorithm([{"id": "1", "name": "烟火检测"}], args) == ("1", "烟火检测")
+    assert ai_review.pick_algorithm([{"id": "2", "name": "x"}], args) == (None, None)
