@@ -3,6 +3,9 @@
 本项目为独立应用，位于 `/home/corerain/env/DevForge/products/alarm-review`，目前**暂停开发**。
 原先放在 coglink-py 的 `demo/alarm_review`，现已迁出；技术笔记见 `docs/TECH-NOTES.md`。
 
+> 便携化改造（Web 形态 + 打包可执行文件 + 连接配置持久化 + 三平台 CI）的方案与进度见
+> **`docs/PLAN-PORTABLE.md`**。P0 修复（缓存并发 / alarm key 统一 / 日志脱敏）已完成，见技术笔记第 11 节。
+
 从 CRIP 平台（默认 `http://172.19.11.152:8081`）只读拉取报警与抓拍图，调用 TypeSafe
 （`https://api.apikey.fan/v1/systemone`，模型 `jev-1.14.0`）判断正报/误报并给出 Box 定位，
 在 Web 界面叠加定位框，由人工做最终复核。Demo 独立于 coglink，未并入其主仓库。
