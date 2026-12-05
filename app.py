@@ -1,10 +1,12 @@
 import csv
 import io
+import json
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import httpx
 from config import Config
-from crip import Crip, UpstreamError
+from crip import Crip, UpstreamError, alarm_key
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -18,7 +20,55 @@ app = FastAPI(title="Alarm Review")
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 client = httpx.AsyncClient(timeout=30)
 crip = Crip(config, client)
-cache = {}
+# The image endpoint exposes only the latest search results.
+latest_image_keys = frozenset()
+
+
+@contextmanager
+def snapshot_db():
+    with closing(store.connect()) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS alarm_snapshots (
+                key TEXT PRIMARY KEY, alarm_json TEXT NOT NULL
+            )
+        """)
+        yield db
+
+
+def save_snapshots(items):
+    with snapshot_db() as db, db:
+        db.executemany(
+            """
+            INSERT INTO alarm_snapshots (key, alarm_json) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET alarm_json=excluded.alarm_json
+            """,
+            ((key, json.dumps(row, ensure_ascii=False)) for key, row in items),
+        )
+
+
+def alarm_snapshot(key):
+    with snapshot_db() as db:
+        entry = db.execute(
+            "SELECT alarm_json FROM alarm_snapshots WHERE key = ?", (key,)
+        ).fetchone()
+    if entry is None:
+        raise HTTPException(404, "ALARM_NOT_CACHED")
+    return json.loads(entry["alarm_json"])
+
+
+def saved_results():
+    results = {}
+    # Older Web versions stored reviews under id or alert_id.
+    for row in store.rows():
+        ident = alarm_key(json.loads(row["alarm_json"])) if row["alarm_json"] else None
+        key = str(ident) if ident is not None else row["key"]
+        saved = results.setdefault(key, {})
+        for name, result in (("review", store.review_of(row)), ("ai", store.ai_of(row))):
+            if result is not None and (key == row["key"] or name not in saved):
+                if name == "review":
+                    result["key"] = key
+                saved[name] = result
+    return results
 
 
 def fail(e):
@@ -89,32 +139,31 @@ async def options():
 
 @app.post("/api/alarms/search")
 async def search(q: Search):
+    global latest_image_keys
     try:
         rows, total = await crip.search_total(q)
     except UpstreamError as e:
         fail(e)
     out = []
-    state = store.state()
-    next_cache = {}
-    for r in rows:
-        key = str(r.get("id") or r["alert_id"])
-        next_cache[key] = r
-        item = dict(r)
+    snapshots = [(str(ident), row) for row in rows if (ident := alarm_key(row)) is not None]
+    save_snapshots(snapshots)
+    state = saved_results()
+    for key, row in snapshots:
+        item = dict(row)
         item["key"] = key
         saved = state.get(key) or {}
         item["review"] = saved.get("review")
         item["ai"] = saved.get("ai")
         out.append(item)
-    cache.clear()
-    cache.update(next_cache)
+    latest_image_keys = frozenset(key for key, _ in snapshots)
     return {"items": out, "total": total}
 
 
 @app.get("/api/alarms/{key}/image")
 async def image(key):
-    row = cache.get(key)
-    if not row:
+    if key not in latest_image_keys:
         raise HTTPException(404, "ALARM_NOT_CACHED")
+    row = alarm_snapshot(key)
     try:
         return Response(await crip.image(row.get("url", "")), media_type="image/jpeg")
     except UpstreamError as e:
@@ -126,9 +175,7 @@ async def ai(key, request: Request):
     api_key = request.headers.get("X-TypeSafe-Key") or config.typesafe_key
     if not api_key:
         return JSONResponse({"error": "TYPESAFE_KEY_REQUIRED"}, status_code=400)
-    row = cache.get(key)
-    if not row:
-        raise HTTPException(404, "ALARM_NOT_CACHED")
+    row = alarm_snapshot(key)
     try:
         result = await analyze(
             client, config, api_key, await crip.image(row.get("url", "")), alarm_description(row)
@@ -140,9 +187,7 @@ async def ai(key, request: Request):
 
 @app.post("/api/alarms/{key}/review")
 async def review(key, review: Review):
-    if key not in cache:
-        raise HTTPException(404, "ALARM_NOT_CACHED")
-    return store.save(key, review, cache[key])
+    return store.save(key, review, alarm_snapshot(key))
 
 
 @app.get("/api/reviews")

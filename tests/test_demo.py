@@ -9,8 +9,9 @@ import app as demo
 import httpx
 import pytest
 from config import UA, Config
-from crip import Crip
+from crip import Crip, UpstreamError, alarm_key
 from fastapi.testclient import TestClient
+from models import Review
 from sm2 import _G
 from store import Store
 from typesafe import parse
@@ -42,7 +43,7 @@ def web(monkeypatch, tmp_path):
     config = Config(password="mock-password", fingerprint_key="mock-fingerprint", typesafe_key="")
     monkeypatch.setattr(demo, "config", config)
     monkeypatch.setattr(demo, "store", Store(tmp_path / "reviews.sqlite3"))
-    monkeypatch.setattr(demo, "cache", {})
+    monkeypatch.setattr(demo, "latest_image_keys", frozenset())
 
     seen = web_seen
     seen.clear()
@@ -260,6 +261,132 @@ def test_ai_persisted_and_exported(web):
 
 def test_review_not_cached(web):
     assert web.post("/api/alarms/99/review", json={"verdict": "positive"}).status_code == 404
+
+
+def test_search_snapshots_survive_overlapping_searches_and_reopen(web, monkeypatch):
+    import asyncio
+
+    first = {**ALARM, "data_id": 91}
+    second = {**ALARM, "id": 12, "camera_name": "B"}
+
+    async def run_searches():
+        first_pending = asyncio.Event()
+        second_pending = asyncio.Event()
+
+        async def overlapping_search(query):
+            if query.camera == "A":
+                first_pending.set()
+                await second_pending.wait()
+                return [first], 1
+            second_pending.set()
+            return [second], 1
+
+        monkeypatch.setattr(demo.crip, "search_total", overlapping_search)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=demo.app), base_url="http://test"
+        ) as client:
+            pending = asyncio.create_task(client.post("/api/alarms/search", json={"camera": "A"}))
+            await first_pending.wait()
+            other = await client.post("/api/alarms/search", json={"camera": "B"})
+            return await pending, other
+
+    first_result, second_result = asyncio.run(asyncio.wait_for(run_searches(), timeout=5))
+    assert first_result.json()["items"][0]["key"] == "91"
+    assert second_result.json()["items"][0]["key"] == "12"
+    assert web.get("/api/reviews").json() == []
+    assert len(list(csv.DictReader(io.StringIO(web.get("/api/export.csv").text)))) == 0
+
+    monkeypatch.setattr(demo, "store", Store(demo.store.path))
+    monkeypatch.setattr(demo, "latest_image_keys", frozenset())
+    for key in ("91", "12"):
+        reviewed = web.post(f"/api/alarms/{key}/review", json={"verdict": "negative"})
+        analyzed = web.post(f"/api/alarms/{key}/analyze", headers={"X-TypeSafe-Key": "mock-key"})
+        assert reviewed.status_code == analyzed.status_code == 200
+        assert reviewed.json()["key"] == key
+        assert analyzed.json()["verdict"] == "positive"
+
+    for camera in ("A", "B"):
+        item = search(web, camera=camera)[0]
+        assert item["review"]["verdict"] == "negative"
+        assert item["ai"]["verdict"] == "positive"
+
+
+@pytest.mark.parametrize(
+    ("ids", "expected"),
+    [
+        ({"data_id": 9, "id": 7, "alert_id": 5}, 9),
+        ({"data_id": "", "id": 7, "alert_id": 5}, 7),
+        ({"data_id": None, "alert_id": "5"}, "5"),
+        ({"data_id": 0, "id": 7}, 0),
+    ],
+)
+def test_alarm_key_used_for_search_and_status(web, monkeypatch, ids, expected):
+    import asyncio
+
+    row = {**ALARM, **ids}
+    if "id" not in ids:
+        del row["id"]
+
+    async def one_alarm(query):
+        return [row], 1
+
+    calls = []
+
+    def upstream(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    async def write_status():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            crip = Crip(demo.config, client)
+            crip.token = "mock-session"
+            await crip.update_status(row)
+
+    monkeypatch.setattr(demo.crip, "search_total", one_alarm)
+    assert alarm_key(row) == expected
+    assert search(web)[0]["key"] == str(expected)
+    asyncio.run(write_status())
+    assert calls == [{"snowflake_id_list": [expected], "archived": 1}]
+
+
+def test_search_restores_legacy_results_by_canonical_key(web, monkeypatch):
+    row = {**ALARM, "data_id": 91}
+    demo.store.save("11", Review(verdict="negative", note="旧复核"), row)
+    legacy_ai = demo.store.save_ai("11", {"verdict": "positive"}, row)
+
+    async def one_alarm(query):
+        return [row], 1
+
+    monkeypatch.setattr(demo.crip, "search_total", one_alarm)
+    item = search(web)[0]
+    assert item["key"] == item["review"]["key"] == "91"
+    assert item["review"]["note"] == "旧复核"
+    assert item["ai"] == legacy_ai
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_update_status_logs_without_response_body(status, web, caplog, capsys):
+    import asyncio
+
+    body = "platform-response-marker"
+
+    async def write_status():
+        transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            crip = Crip(demo.config, client)
+            crip.token = "mock-session"
+            return await crip.update_status(ALARM)
+
+    with caplog.at_level("INFO", logger="crip"):
+        if status == 200:
+            assert asyncio.run(write_status()).status_code == 200
+        else:
+            with pytest.raises(UpstreamError) as error:
+                asyncio.run(write_status())
+            assert str(error.value) == "CRIP_STATUS_FAILED /gq/log/archived HTTP 500"
+    assert f"status-write /gq/log/archived archived HTTP {status}" in caplog.text
+    assert body not in caplog.text
+    assert capsys.readouterr().out == ""
 
 
 def test_store_upsert(tmp_path):

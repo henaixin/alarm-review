@@ -1,11 +1,14 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 from dataclasses import dataclass, field
 
 import httpx
 from config import UA
 from sm2 import sm2_encrypt_b64
+
+logger = logging.getLogger(__name__)
 
 
 class UpstreamError(Exception):
@@ -16,6 +19,15 @@ class UpstreamError(Exception):
 class SearchStats:
     scanned: int = 0
     alert_types: dict[str, None] = field(default_factory=dict)
+
+
+def alarm_key(row):
+    """Return the canonical alarm identifier in its original platform type."""
+    for name in ("data_id", "id", "alert_id"):
+        value = row.get(name)
+        if value not in (None, ""):
+            return value
+    return None
 
 
 def tags(row):
@@ -222,6 +234,7 @@ class Crip:
             for row in page:
                 if stats is not None and len(stats.alert_types) < 20 and row.get("alert_type"):
                     stats.alert_types[str(row["alert_type"])] = None
+                # The CLI's --alert-id selector expects the log id when present.
                 if alert_id and str(row.get("id") or row.get("alert_id")) != alert_id:
                     continue
                 if not row_matches(row, query):
@@ -328,7 +341,7 @@ class Crip:
         Archived and handled are separate endpoints: /gq/log/archived takes
         {snowflake_id_list, archived}, /gq/log/handle takes {snowflake_id_list, handle_status}.
         """
-        snowflake = row.get("data_id") or row.get("id") or row.get("alert_id")
+        snowflake = alarm_key(row)
         if snowflake is None:
             raise UpstreamError("ALERT_ID_REQUIRED")
         writes = [(path or "/gq/log/archived", {"archived": 1 if archived is None else archived})]
@@ -342,14 +355,14 @@ class Crip:
                 headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
                 json={"snowflake_id_list": [snowflake], **extra},
             )
-            print(
-                f"status-write {p} {', '.join(sorted(extra))} "
-                f"HTTP {response.status_code}: {response.text[:500]}"
+            logger.info(
+                "status-write %s %s HTTP %s",
+                p,
+                ", ".join(sorted(extra)),
+                response.status_code,
             )
             if not response.is_success:
-                raise UpstreamError(
-                    f"CRIP_STATUS_FAILED {p} HTTP {response.status_code}: {response.text[:500]}"
-                )
+                raise UpstreamError(f"CRIP_STATUS_FAILED {p} HTTP {response.status_code}")
         return response
 
     async def image(self, path):
