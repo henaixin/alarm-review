@@ -121,6 +121,20 @@ def test_health(web):
     assert web.get("/api/health").status_code == 200
 
 
+def test_config_from_file_supports_database_path_and_env_secret(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "platform:\n  base_url: http://example.test\n  password_env: TEST_CRIP_PASSWORD\n"
+        "storage:\n  database: '%LOCALAPPDATA%/alarm.sqlite3'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEST_CRIP_PASSWORD", "secret")
+    config = Config.from_file(path)
+    assert config.base == "http://example.test"
+    assert config.password == "secret"
+    assert config.database.name == "alarm.sqlite3"
+
+
 def test_page(web):
     page = web.get("/")
     assert page.status_code == 200
@@ -448,6 +462,31 @@ def test_ai_review_pick_algorithm():
     args = ai_review.parser().parse_args([])
     assert ai_review.pick_algorithm([{"id": "1", "name": "烟火检测"}], args) == ("1", "烟火检测")
     assert ai_review.pick_algorithm([{"id": "2", "name": "x"}], args) == (None, None)
+
+
+def test_store_domain_tables_and_batch(tmp_path):
+    store = Store(tmp_path / "domain.sqlite3")
+    alarm = {"id": 11, "data_id": "data-11", "alert_id": "a-11", "created_at": "2026-12-18"}
+    store.save_ai("11", {"verdict": "uncertain"}, alarm)
+    batch_id = store.create_batch("第一批")
+    assert store.add_to_batch(batch_id, ["11", "11"]) == 1
+    batch = store.batch(batch_id)
+    assert batch["batch"]["name"] == "第一批"
+    assert [item["alarm_id"] for item in batch["items"]] == ["11"]
+    with store.connect() as db:
+        tables = {
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert {"alarms", "review_batches", "review_items", "analysis_jobs", "audit_events"} <= tables
+
+
+def test_store_save_alarm_uses_data_id(tmp_path):
+    store = Store(tmp_path / "alarm.sqlite3")
+    key = store.save_alarm({"id": 11, "data_id": "data-11", "alert_id": "a-11"})
+    assert key == "data-11"
+    batch_id = store.create_batch("数据 ID")
+    assert store.add_to_batch(batch_id, [key]) == 1
 
 
 def _jpeg(width, height):

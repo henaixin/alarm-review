@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Python quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt ruff
+      - name: Ruff
+        run: ruff check .
+      - name: Pytest
+        run: python -m pytest -q
+
+  windows-x86:
+    name: Windows x86 smoke
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt ruff
+      - name: Check interpreter architecture
+        shell: pwsh
+        run: |
+          if ([IntPtr]::Size -ne 4) { throw "Expected 32-bit Python" }
+          python --version
+      - name: Ruff
+        run: ruff check .
+      - name: Pytest
+        run: python -m pytest -q
+      - name: Package smoke placeholder
+        shell: pwsh
+        run: |
+          if (Test-Path packaging) {
+            Write-Host "Packaging directory detected. Packaging job will be enabled by M1 implementation."
+          } else {
+            Write-Host "Packaging implementation is not present yet. Source and test checks completed."
+          }

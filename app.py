@@ -97,7 +97,7 @@ async def search(q: Search):
     state = store.state()
     next_cache = {}
     for r in rows:
-        key = str(r.get("id") or r["alert_id"])
+        key = str(r.get("data_id") or r.get("id") or r["alert_id"])
         next_cache[key] = r
         item = dict(r)
         item["key"] = key
