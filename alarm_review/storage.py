@@ -107,7 +107,12 @@ class LocalStore:
             row = db.execute(
                 "SELECT alarm_json FROM alarms WHERE alarm_id=?", (str(alarm_id),)
             ).fetchone()
-        return AlarmRecord.from_crip(json.loads(row["alarm_json"])) if row else None
+        if row is None:
+            return None
+        payload = json.loads(row["alarm_json"])
+        if not payload.get("data_id"):
+            payload["data_id"] = str(alarm_id)
+        return AlarmRecord.from_crip(payload)
 
     def save_analysis_job(self, alarm_id: str, status: str, result: dict | None = None,
                           error: str | None = None, job_id: str | None = None) -> str:
@@ -190,6 +195,13 @@ class LocalStore:
             ).fetchall()
         batch = ReviewBatch(**dict(row))
         return batch, [str(item["alarm_id"]) for item in items]
+
+    def latest_batch(self) -> tuple[ReviewBatch, list[str]] | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT batch_id FROM review_batches ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+        return self.get_batch(str(row["batch_id"])) if row else None
 
     def has_alarm(self, alarm_id: str) -> bool:
         with closing(self.connect()) as db:
