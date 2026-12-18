@@ -44,6 +44,7 @@ python ai_review.py --version
 
 - [需求规格](docs/requirements-spec.md)
 - [软件开发设计](docs/software-development-design.md)
+- [内网 Runner 配置](docs/内网Runner配置.md)
 
 ## 目录约定
 
