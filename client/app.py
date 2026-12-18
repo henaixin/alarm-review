@@ -170,6 +170,16 @@ async def get_alarm(alarm_id: str):
     return result
 
 
+@app.post("/api/alarms/{alarm_id}/analyze")
+async def analyze_alarm(alarm_id: str):
+    try:
+        return await review_service.analyze(alarm_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
 @app.get("/api/alarms/{alarm_id}/review")
 async def get_review(alarm_id: str):
     review = store.get_review(alarm_id)
