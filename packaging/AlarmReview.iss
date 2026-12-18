@@ -13,7 +13,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=installer-output
+OutputDir=..\installer-output
 OutputBaseFilename=AlarmReview-{#MyAppVersion}-setup
 Compression=lzma
 SolidCompression=yes
@@ -22,10 +22,10 @@ Uninstallable=yes
 WizardStyle=modern
 
 [Files]
-Source: "dist\AlarmReview\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "config.example.yaml"; DestDir: "{app}"; Flags: ignoreversion
-Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "docs\*"; DestDir: "{app}\docs"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\AlarmReview\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\config.example.yaml"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Dirs]
 Name: "{localappdata}\AlarmReview"
