@@ -1,4 +1,4 @@
-# PyInstaller onedir build for the Windows x86 MCP executable.
+# PyInstaller onedir build for the Windows x86 client executable.
 
 from pathlib import Path
 
@@ -10,7 +10,7 @@ datas = [
 ]
 
 a = Analysis(
-    [str(project_root / "mcp_entry.py")],
+    [str(project_root / "alarm_review_entry.py")],
     pathex=[str(project_root)],
     binaries=[],
     datas=datas,
