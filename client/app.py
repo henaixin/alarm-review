@@ -1,7 +1,9 @@
 import os
+import sys
 from pathlib import Path
 from typing import Literal
 
+import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -9,18 +11,20 @@ from pydantic import BaseModel, Field
 from alarm_review.crip import CripAdapter, CripError
 from alarm_review.domain import AlarmRecord
 from alarm_review.review import ReviewService
-from alarm_review.runtime import Runtime, from_environment
+from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
 from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
-store = LocalStore(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3"))
-review_service = ReviewService(store)
-crip_adapter: CripAdapter | None = None
-runtime: Runtime | None = from_environment(store)
-if runtime is not None:
-    review_service = runtime.review
-    crip_adapter = runtime.crip
+config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
+try:
+    runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
+except (OSError, ValueError, TypeError, KeyError):
+    runtime_config = RuntimeConfig.from_env()
+store = LocalStore(runtime_config.database)
+runtime: Runtime = create_runtime(runtime_config)
+review_service = runtime.review
+crip_adapter: CripAdapter = runtime.crip
 
 
 class BatchCreate(BaseModel):
@@ -36,6 +40,39 @@ class ReviewRequest(BaseModel):
     note: str = Field(default="", max_length=2000)
     source: str = Field(default="client", min_length=1, max_length=80)
     alarm: dict | None = None
+
+
+class ConnectionConfig(BaseModel):
+    base_url: str = Field(min_length=1, max_length=500)
+    username: str = Field(default="admin", max_length=200)
+    password: str = Field(default="", max_length=500)
+    typesafe_key: str = Field(default="", max_length=1000)
+
+
+def config_path() -> Path:
+    configured = os.getenv("ALARM_REVIEW_CONFIG")
+    if configured:
+        return Path(configured)
+    executable_dir = Path(sys.executable).resolve().parent
+    return executable_dir / "config.yaml"
+
+
+def apply_connection_config(values: ConnectionConfig) -> None:
+    global store, review_service, crip_adapter, runtime
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "platform": {"base_url": values.base_url, "username": values.username,
+                     "password": values.password},
+        "ai": {"api_key": values.typesafe_key},
+        "storage": {"database": str(store.path)},
+    }
+    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    settings = RuntimeConfig.from_file(path)
+    runtime = create_runtime(settings)
+    store = runtime.review.store
+    review_service = runtime.review
+    crip_adapter = runtime.crip
 
 _SAMPLE_ALARMS = [
     {
@@ -66,6 +103,17 @@ _SAMPLE_ALARMS = [
 @app.get("/", response_class=HTMLResponse)
 async def index():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/config")
+async def get_config():
+    return {"path": str(config_path()), "configured": runtime is not None}
+
+
+@app.post("/api/config")
+async def save_config(values: ConnectionConfig):
+    apply_connection_config(values)
+    return {"path": str(config_path()), "configured": True}
 
 
 @app.get("/workbench", response_class=HTMLResponse)
