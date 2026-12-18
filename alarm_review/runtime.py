@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+import yaml
 
 from .crip import CripAdapter
 from .review import ReviewService
@@ -33,6 +34,31 @@ class RuntimeConfig:
     database: Path = Path(".data/reviews.sqlite3")
 
     @classmethod
+    def from_file(cls, path: str | Path) -> RuntimeConfig:
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        platform = raw.get("platform") or {}
+        ai = raw.get("ai") or {}
+        storage = raw.get("storage") or {}
+        def secret(value, env_name):
+            return str(value) if value else os.getenv(str(env_name), "")
+        database = storage.get("database")
+        if database:
+            database = Path(os.path.expandvars(str(database)))
+        else:
+            directory = storage.get("directory") or os.getenv("LOCALAPPDATA")
+            database = Path(os.path.expandvars(str(directory))) / "reviews.sqlite3" if directory else Path(".data/reviews.sqlite3")
+        return cls(
+            str(platform.get("base_url") or ""),
+            str(platform.get("username") or "admin"),
+            secret(platform.get("password"), platform.get("password_env", "CRIP_PASSWORD")),
+            str(platform.get("fingerprint") or os.getenv("CRIP_FINGERPRINT", "7E#2p9!kLmNqR$sT&vWxYz@2024")),
+            secret(ai.get("api_key"), ai.get("api_key_env", "TYPESAFE_API_KEY")),
+            float(ai.get("positive_threshold", "0.7")),
+            float(ai.get("negative_threshold", "0.3")),
+            database,
+        )
+
+    @classmethod
     def from_env(cls) -> RuntimeConfig:
         return cls(
             os.getenv("CRIP_URL", os.getenv("CRIP_BASE_URL", "")),
@@ -42,7 +68,7 @@ class RuntimeConfig:
             os.getenv("TYPESAFE_API_KEY", ""),
             float(os.getenv("TYPESAFE_POSITIVE_THRESHOLD", "0.7")),
             float(os.getenv("TYPESAFE_NEGATIVE_THRESHOLD", "0.3")),
-            Path(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3")),
+            Path(os.getenv("ALARM_REVIEW_DATABASE", str(Path(os.getenv("LOCALAPPDATA", ".data")) / "AlarmReview" / "reviews.sqlite3"))),
         )
 
 

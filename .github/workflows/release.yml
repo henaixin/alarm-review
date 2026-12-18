@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  source-release:
-    name: Build release bundle
+  windows-x86-package:
+    name: Build Windows x86 package
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -18,25 +18,36 @@ jobs:
         with:
           python-version: "3.11"
           architecture: x86
+          cache: pip
       - name: Install dependencies
-        run: python -m pip install -r old_project/requirements.txt ruff
-      - name: Verify tests
+        run: python -m pip install -r old_project/requirements.txt pyinstaller ruff
+      - name: Verify tests and lint
         run: |
-          ruff check old_project
-          python -m pytest -q old_project/tests
-      - name: Create source bundle
+          ruff check alarm_review client tests
+          python -m pytest -q old_project/tests tests
+      - name: Check interpreter architecture
+        shell: pwsh
+        run: python -c "import struct; assert struct.calcsize('P') == 4, 'Expected 32-bit Python'"
+      - name: Build onedir executable
+        run: pyinstaller --noconfirm --clean packaging/AlarmReview.spec
+      - name: Smoke test executable
+        shell: pwsh
+        run: .\dist\AlarmReview\AlarmReview.exe --version
+      - name: Assemble portable package
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
-          $staging = "release/AlarmReview-$version"
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item -Recurse -Force old_project, README.md, docs, $staging
-          Compress-Archive -Path "$staging/*" -DestinationPath "AlarmReview-$version-source.zip"
-          (Get-FileHash "AlarmReview-$version-source.zip" -Algorithm SHA256).Hash | Out-File "SHA256SUMS.txt" -Encoding ascii
+          $package = "release/AlarmReview-$version"
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item -Recurse -Force dist/AlarmReview/* $package
+          Copy-Item -Force config.example.yaml, README.md $package
+          Copy-Item -Recurse -Force docs $package
+          Compress-Archive -Path "$package/*" -DestinationPath "AlarmReview-$version-win32.zip"
+          (Get-FileHash "AlarmReview-$version-win32.zip" -Algorithm SHA256).Hash | Out-File "SHA256SUMS.txt" -Encoding ascii
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            AlarmReview-${{ github.ref_name }}-source.zip
+            AlarmReview-${{ github.ref_name }}-win32.zip
             SHA256SUMS.txt
           generate_release_notes: true
