@@ -28,7 +28,7 @@ function select(item) {
   const image = $('alarm-image');
   image.hidden = !item.image_url;
   $('no-image').hidden = Boolean(item.image_url);
-  if (item.image_url) image.src = item.image_url;
+  if (item.image_url) image.src = `/api/alarms/${encodeURIComponent(item.alarm_id)}/image`;
   $('analysis-status').textContent = item.ai?.verdict ? `AI ${labels[item.ai.verdict] || item.ai.verdict}` : '未分析';
   $('ai-summary').textContent = item.ai?.verdict ? `判断为${labels[item.ai.verdict] || item.ai.verdict}` : '尚未运行 AI 分析';
   $('ai-reason').textContent = item.ai?.confidence == null ? '' : `置信度 ${(item.ai.confidence * 100).toFixed(1)}%`;

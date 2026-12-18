@@ -3,8 +3,9 @@
 from .crip import CripAdapter, CripError, OptionItem
 from .domain import AlarmRecord, ReviewBatch, stable_alarm_id
 from .query import AlarmQueryService
+from .runtime import Runtime, from_environment
 
 __all__ = [
     "AlarmQueryService", "AlarmRecord", "CripAdapter", "CripError", "OptionItem",
-    "ReviewBatch", "stable_alarm_id"
+    "ReviewBatch", "Runtime", "from_environment", "stable_alarm_id"
 ]
