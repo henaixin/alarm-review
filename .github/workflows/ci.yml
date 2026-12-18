@@ -41,7 +41,7 @@ jobs:
       - name: Check interpreter architecture
         shell: pwsh
         run: |
-          if ([IntPtr]::Size -ne 4) { throw "Expected 32-bit Python" }
+          python -c "import struct; assert struct.calcsize('P') == 4, 'Expected 32-bit Python'"
           python --version
       - name: Ruff
         run: ruff check .
