@@ -9,6 +9,9 @@ def test_query_page_is_utf8_and_has_selection_controls():
     assert response.status_code == 200
     assert "告警查询与选择" in response.text
     assert 'id="select-all"' in response.text
+    assert 'id="start-date"' in response.text
+    assert 'id="task"' in response.text
+    assert 'id="degree"' in response.text
 
 
 def test_alarm_query_filters_stable_schema():
@@ -20,3 +23,13 @@ def test_alarm_query_filters_stable_schema():
     row = data["items"][0]
     assert row["alarm_id"] == "demo-1002"
     assert set(row["local_status"]) == {"ai", "human_review"}
+
+
+def test_alarm_query_supports_platform_and_date_filters():
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/alarms",
+            params={"start_date": "2026-12-18 09:29", "degree": 3, "archived": 0},
+        )
+    assert response.status_code == 200
+    assert [row["alarm_id"] for row in response.json()["items"]] == ["demo-1001"]

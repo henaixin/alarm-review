@@ -1,10 +1,24 @@
+import os
 from pathlib import Path
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from alarm_review.domain import AlarmRecord
+from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
+store = LocalStore(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3"))
+
+
+class BatchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class BatchItems(BaseModel):
+    alarms: list[dict] = Field(min_length=1, max_length=500)
 
 _SAMPLE_ALARMS = [
     {
@@ -39,18 +53,90 @@ async def index():
 
 @app.get("/api/alarms")
 async def alarms(
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
     camera_id: str | None = Query(default=None),
     algorithm_id: str | None = Query(default=None),
+    task_id: str | None = Query(default=None),
     alert_type: str | None = Query(default=None),
+    degree: int | None = Query(default=None),
+    handle_status: int | None = Query(default=None),
+    archived: int | None = Query(default=None),
     human_review: str | None = Query(default=None),
 ):
     rows = _SAMPLE_ALARMS
+    if start_date:
+        rows = [row for row in rows if row["created_at"] >= start_date]
+    if end_date:
+        rows = [row for row in rows if row["created_at"] <= end_date]
     if camera_id:
         rows = [row for row in rows if row["camera"]["id"] == camera_id]
     if algorithm_id:
         rows = [row for row in rows if row["algorithm"]["id"] == algorithm_id]
+    if task_id:
+        rows = [row for row in rows if row["task"]["id"] == task_id]
     if alert_type:
         rows = [row for row in rows if row["alert_type"] == alert_type]
     if human_review:
         rows = [row for row in rows if row["local_status"]["human_review"] == human_review]
+    if degree is not None:
+        rows = [row for row in rows if row["platform_status"]["degree"] == degree]
+    if handle_status is not None:
+        rows = [row for row in rows if row["platform_status"]["handle_status"] == handle_status]
+    if archived is not None:
+        rows = [row for row in rows if row["platform_status"]["archived"] == archived]
     return {"items": rows, "total": len(rows), "page": 1, "page_size": len(rows)}
+
+
+def _alarm_record(payload: dict) -> AlarmRecord:
+    """Convert the stable client schema or a CRIP row into the domain model."""
+    camera = payload.get("camera") or {}
+    algorithm = payload.get("algorithm") or {}
+    task = payload.get("task") or {}
+    row = {
+        **payload,
+        "id": payload.get("platform_id") or payload.get("id"),
+        "data_id": payload.get("data_id") or payload.get("alarm_id"),
+        "camera_uuid": camera.get("id") or payload.get("camera_id"),
+        "camera_name": camera.get("name") or payload.get("camera_name"),
+        "algorithm_id": algorithm.get("id") or payload.get("algorithm_id"),
+        "algorithm_name": algorithm.get("name") or payload.get("algorithm_name"),
+        "analysis_job_id": task.get("id") or payload.get("task_id"),
+        "analysis_job_name": task.get("name") or payload.get("task_name"),
+        "url": payload.get("image_url") or payload.get("url"),
+    }
+    return AlarmRecord.from_crip(row)
+
+
+@app.post("/api/batches", status_code=201)
+async def create_batch(request: BatchCreate):
+    batch_id = store.create_batch(request.name)
+    batch = store.get_batch(batch_id)
+    return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
+
+
+@app.post("/api/batches/{batch_id}/items")
+async def add_batch_items(batch_id: str, request: BatchItems):
+    if store.get_batch(batch_id) is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    records = [_alarm_record(item) for item in request.alarms]
+    count = store.add_to_batch(batch_id, records)
+    batch = store.get_batch(batch_id)
+    return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}
+
+
+@app.get("/api/batches/{batch_id}")
+async def get_batch(batch_id: str):
+    result = store.get_batch(batch_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    batch, item_ids = result
+    return {
+        "batch_id": batch.batch_id,
+        "name": batch.name,
+        "status": batch.status,
+        "created_at": batch.created_at,
+        "updated_at": batch.updated_at,
+        "item_count": batch.item_count,
+        "alarm_ids": item_ids,
+    }
