@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -67,3 +68,24 @@ jobs:
           } else {
             Write-Host "Packaging implementation is not present yet. Source and test checks completed."
           }
+
+  crip-live-smoke:
+    name: CRIP read-only smoke
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: CRIP
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r old_project/requirements.txt
+      - name: Run read-only CRIP smoke
+        env:
+          CRIP_URL: ${{ secrets.URL }}
+          CRIP_USER: ${{ secrets.USER }}
+          CRIP_PASSWD: ${{ secrets.PASSWD }}
+        run: python tools/live_crip_smoke.py
