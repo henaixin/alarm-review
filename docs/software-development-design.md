@@ -143,6 +143,23 @@ MCP 层必须：
 - 对平台回写提供单独工具和确认参数。
 - 记录调用来源和操作结果。
 
+## 7.1 M4 工作台运行时接口
+
+复核工作台通过以下本地接口读取和提交数据：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/review-workbench` | 读取最近复核批次 |
+| `GET` | `/api/review-workbench?batch_id=...` | 读取指定批次 |
+| `GET` | `/api/alarms/{alarm_id}/image` | 通过本地服务读取 CRIP 图片 |
+| `POST` | `/api/alarms/{alarm_id}/analyze` | 运行注入的 AI 分析器 |
+| `GET` | `/api/alarms/{alarm_id}/review` | 读取人工复核 |
+| `POST` | `/api/alarms/{alarm_id}/review` | 保存人工复核 |
+
+未配置 CRIP 或 AI 分析器时，相关接口返回明确的 503 错误。工作台不直接暴露 CRIP token、图片 URL 或 TypeSafe API Key。
+
+TypeSafe 适配器负责图片归一化、请求构造和结果解析。运行时组合层负责注入图片提供器和 API Key，测试使用 mock 客户端。
+
 ## 8. Windows x86 构建
 
 - 最低系统为 Windows 10 x86。

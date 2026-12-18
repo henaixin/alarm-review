@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from alarm_review.crip import CripAdapter, CripError
 from alarm_review.domain import AlarmRecord
 from alarm_review.review import ReviewService
+from alarm_review.runtime import Runtime, from_environment
 from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
@@ -16,6 +17,10 @@ app = FastAPI(title="CRIP 告警复核客户端")
 store = LocalStore(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3"))
 review_service = ReviewService(store)
 crip_adapter: CripAdapter | None = None
+runtime: Runtime | None = from_environment(store)
+if runtime is not None:
+    review_service = runtime.review
+    crip_adapter = runtime.crip
 
 
 class BatchCreate(BaseModel):
