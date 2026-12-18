@@ -88,4 +88,4 @@ jobs:
           CRIP_URL: ${{ secrets.URL }}
           CRIP_USER: ${{ secrets.USER }}
           CRIP_PASSWD: ${{ secrets.PASSWD }}
-        run: python tools/live_crip_smoke.py
+        run: PYTHONPATH=. python tools/live_crip_smoke.py
