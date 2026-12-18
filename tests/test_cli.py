@@ -36,3 +36,15 @@ def test_doctor_network_check_is_optional(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "crip_network=unreachable" in output
     assert "secret" not in output
+
+
+def test_doctor_uses_default_local_config(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    config = tmp_path / "AlarmReview" / "config.yaml"
+    config.parent.mkdir()
+    config.write_text(
+        "platform:\n  base_url: http://crip.test\n  username: admin\n  password: secret\n",
+        encoding="utf-8",
+    )
+    assert main(["--doctor"]) == 0
+    assert "credentials=present" in capsys.readouterr().out
