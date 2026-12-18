@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "alarm-review": {
+      "command": "AlarmReview.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

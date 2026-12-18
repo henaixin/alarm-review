@@ -237,3 +237,13 @@ class LocalStore:
                 (alarm_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def audit(self, action: str, subject_id: str, source: str, detail: dict | None = None) -> None:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                """INSERT INTO audit_events
+                (action, subject_id, source, detail_json, created_at)
+                VALUES (?, ?, ?, ?, ?)""",
+                (action, str(subject_id), source, json.dumps(detail or {}, ensure_ascii=False), timestamp),
+            )
