@@ -1,16 +1,19 @@
 import os
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from alarm_review.domain import AlarmRecord
+from alarm_review.review import ReviewService
 from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
 store = LocalStore(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3"))
+review_service = ReviewService(store)
 
 
 class BatchCreate(BaseModel):
@@ -19,6 +22,13 @@ class BatchCreate(BaseModel):
 
 class BatchItems(BaseModel):
     alarms: list[dict] = Field(min_length=1, max_length=500)
+
+
+class ReviewRequest(BaseModel):
+    verdict: Literal["positive", "negative", "uncertain"]
+    note: str = Field(default="", max_length=2000)
+    source: str = Field(default="client", min_length=1, max_length=80)
+    alarm: dict | None = None
 
 _SAMPLE_ALARMS = [
     {
@@ -49,6 +59,16 @@ _SAMPLE_ALARMS = [
 @app.get("/", response_class=HTMLResponse)
 async def index():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/workbench", response_class=HTMLResponse)
+async def workbench():
+    return (ROOT / "static" / "workbench.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/review-workbench")
+async def review_workbench():
+    return {"items": _SAMPLE_ALARMS}
 
 
 @app.get("/api/alarms")
@@ -140,3 +160,40 @@ async def get_batch(batch_id: str):
         "item_count": batch.item_count,
         "alarm_ids": item_ids,
     }
+
+
+@app.get("/api/alarms/{alarm_id}")
+async def get_alarm(alarm_id: str):
+    result = review_service.get_alarm(alarm_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND")
+    return result
+
+
+@app.post("/api/alarms/{alarm_id}/analyze")
+async def analyze_alarm(alarm_id: str):
+    try:
+        return await review_service.analyze(alarm_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@app.get("/api/alarms/{alarm_id}/review")
+async def get_review(alarm_id: str):
+    review = store.get_review(alarm_id)
+    return review or {"alarm_id": alarm_id, "verdict": None, "note": "", "source": None}
+
+
+@app.post("/api/alarms/{alarm_id}/review")
+async def save_review(alarm_id: str, request: ReviewRequest):
+    if request.alarm is not None:
+        record = _alarm_record(request.alarm)
+        if record.alarm_id != alarm_id:
+            raise HTTPException(status_code=400, detail="ALARM_ID_MISMATCH")
+        store.upsert_alarm(record)
+    try:
+        return store.save_review(alarm_id, request.verdict, request.note, request.source)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None

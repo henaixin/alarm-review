@@ -14,6 +14,15 @@ def test_query_page_is_utf8_and_has_selection_controls():
     assert 'id="degree"' in response.text
 
 
+def test_workbench_page_has_review_controls():
+    with TestClient(app) as client:
+        response = client.get("/workbench")
+    assert response.status_code == 200
+    assert "告警复核工作台" in response.text
+    assert 'id="analyze"' in response.text
+    assert 'data-verdict="positive"' in response.text
+
+
 def test_alarm_query_filters_stable_schema():
     with TestClient(app) as client:
         response = client.get("/api/alarms", params={"algorithm_id": "alg-2"})
