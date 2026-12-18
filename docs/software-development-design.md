@@ -143,6 +143,26 @@ MCP 层必须：
 - 对平台回写提供单独工具和确认参数。
 - 记录调用来源和操作结果。
 
+### 7.2 MCP 工具契约
+
+第一版工具使用稳定的内部字段。工具输入和输出约定如下：
+
+| 工具 | 输入 | 输出 | 影响 |
+|---|---|---|---|
+| `search_alarms` | 查询条件、页码和页大小 | 告警列表、总数和分页信息 | 只读 CRIP 和本地状态 |
+| `get_alarm` | `alarm_id` | 告警详情、AI 结果和人工结果 | 只读本地数据 |
+| `get_alarm_image` | `alarm_id` | 图片内容或图片错误 | 只读 CRIP |
+| `create_review_batch` | 批次名称、告警列表 | `batch_id` 和批次摘要 | 写入本地 SQLite |
+| `get_review_batch` | `batch_id` | 批次和告警 ID | 只读本地数据 |
+| `analyze_alarm` | `alarm_id` | 分析任务 ID、状态和结果 | 调用 AI，写入本地 |
+| `get_review` | `alarm_id` | 人工复核结果 | 只读本地数据 |
+| `submit_review` | `alarm_id`、`verdict`、`note` | 保存后的人工复核 | 写入本地 SQLite |
+| `update_platform_status` | `alarm_id`、`archived` 或 `handle_status` | 平台响应摘要 | 修改单条 CRIP 告警 |
+
+`update_platform_status` 允许 Agent 修改平台告警状态。调用必须提供稳定的 `alarm_id` 和至少一个目标状态字段，服务端将 `data_id`、`id`、`alert_id` 按优先级解析为平台 ID。每次调用写入 `audit_events`，包含工具名、告警 ID、来源、请求状态和结果状态。响应中不得包含密码、token 或 Authorization 头。
+
+平台状态更新只允许单条告警，拒绝空 ID、无状态字段和批量 ID 列表。网络失败时保留本地审计记录并返回明确错误，不能伪造成功响应。
+
 ## 7.1 M4 工作台运行时接口
 
 复核工作台通过以下本地接口读取和提交数据：

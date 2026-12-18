@@ -175,5 +175,37 @@ class CripAdapter:
             raise CripError("CRIP_IMAGE_INVALID")
         return response.content
 
+    async def update_status(
+        self,
+        alarm: AlarmRecord,
+        *,
+        degree: int | None = None,
+        archived: int | None = None,
+        handle_status: int | None = None,
+    ) -> dict[str, Any]:
+        """Update one alarm's platform status using its stable data identifier."""
+        writes: list[tuple[str, dict[str, Any]]] = []
+        if archived is not None:
+            if archived not in (0, 1):
+                raise CripError("CRIP_ARCHIVED_INVALID")
+            writes.append(("/gq/log/archived", {"archived": archived}))
+        status = handle_status if handle_status is not None else degree
+        if status is not None:
+            if status not in (0, 1, 2, 3):
+                raise CripError("CRIP_HANDLE_STATUS_INVALID")
+            writes.append(("/gq/log/handle", {"handle_status": status}))
+        if not writes:
+            raise CripError("CRIP_STATUS_UPDATE_EMPTY")
+        identifier = alarm.data_id or alarm.platform_id or alarm.alert_id
+        if not identifier:
+            raise CripError("ALARM_ID_MISSING")
+        results = []
+        for path, values in writes:
+            response = await self.request(
+                "POST", path, json={"snowflake_id_list": [str(identifier)], **values}
+            )
+            results.append({"path": path, "status_code": response.status_code})
+        return {"alarm_id": alarm.alarm_id, "updates": results}
+
     def _url(self, path: str) -> str:
         return str(self.config.base).rstrip("/") + "/" + path.lstrip("/")

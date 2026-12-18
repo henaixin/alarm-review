@@ -38,6 +38,7 @@ cd old_project
 uvicorn app:app --host 127.0.0.1 --port 8090
 python ai_review.py --config config.yaml --doctor
 python ai_review.py --version
+python mcp_entry.py
 ```
 
 ## 文档
