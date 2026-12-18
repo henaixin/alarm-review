@@ -1,0 +1,37 @@
+from fastapi.testclient import TestClient
+
+import client.app as client_app
+from alarm_review.domain import AlarmRecord
+from alarm_review.storage import LocalStore
+
+
+def test_review_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    alarm = AlarmRecord.from_crip({"data_id": "data-1", "id": 7, "alert_type": "烟火"})
+    client_app.store.upsert_alarm(alarm)
+    with TestClient(client_app.app) as client:
+        before = client.get("/api/alarms/data-1/review")
+        assert before.status_code == 200
+        assert before.json()["verdict"] is None
+        saved = client.post(
+            "/api/alarms/data-1/review",
+            json={"verdict": "positive", "note": "已确认", "source": "operator"},
+        )
+        assert saved.status_code == 200
+        assert saved.json()["verdict"] == "positive"
+        assert client.get("/api/alarms/data-1/review").json()["note"] == "已确认"
+
+
+def test_review_can_seed_alarm_and_reject_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/data-2/review",
+            json={"verdict": "uncertain", "alarm": {"data_id": "data-2"}},
+        )
+        assert response.status_code == 200
+        mismatch = client.post(
+            "/api/alarms/data-2/review",
+            json={"verdict": "negative", "alarm": {"data_id": "other"}},
+        )
+        assert mismatch.status_code == 400

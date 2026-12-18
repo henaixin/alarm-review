@@ -74,6 +74,13 @@ class LocalStore:
                 detail_json TEXT,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS human_reviews (
+                alarm_id TEXT PRIMARY KEY REFERENCES alarms(alarm_id) ON DELETE CASCADE,
+                verdict TEXT NOT NULL CHECK (verdict IN ('positive', 'negative', 'uncertain')),
+                note TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -94,6 +101,43 @@ class LocalStore:
                  alarm.created_at, json.dumps(alarm.raw, ensure_ascii=False), timestamp),
             )
         return alarm.alarm_id
+
+    def get_alarm(self, alarm_id: str) -> AlarmRecord | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT alarm_json FROM alarms WHERE alarm_id=?", (str(alarm_id),)
+            ).fetchone()
+        return AlarmRecord.from_crip(json.loads(row["alarm_json"])) if row else None
+
+    def save_analysis_job(self, alarm_id: str, status: str, result: dict | None = None,
+                          error: str | None = None, job_id: str | None = None) -> str:
+        identifier = job_id or uuid.uuid4().hex
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                """INSERT INTO analysis_jobs
+                (job_id, alarm_id, status, attempts, result_json, error, created_at, updated_at)
+                VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,
+                attempts=analysis_jobs.attempts+1, result_json=excluded.result_json,
+                error=excluded.error, updated_at=excluded.updated_at""",
+                (identifier, str(alarm_id), status,
+                 json.dumps(result, ensure_ascii=False) if result is not None else None,
+                 error, timestamp, timestamp),
+            )
+        return identifier
+
+    def latest_analysis(self, alarm_id: str) -> dict | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT * FROM analysis_jobs WHERE alarm_id=? ORDER BY updated_at DESC LIMIT 1",
+                (str(alarm_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["result"] = json.loads(result.pop("result_json")) if result["result_json"] else None
+        return result
 
     def create_batch(self, name: str, batch_id: str | None = None) -> str:
         if not name.strip():
@@ -146,3 +190,38 @@ class LocalStore:
             ).fetchall()
         batch = ReviewBatch(**dict(row))
         return batch, [str(item["alarm_id"]) for item in items]
+
+    def has_alarm(self, alarm_id: str) -> bool:
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT 1 FROM alarms WHERE alarm_id=?", (alarm_id,)).fetchone()
+        return row is not None
+
+    def save_review(self, alarm_id: str, verdict: str, note: str = "", source: str = "client") -> dict:
+        if verdict not in {"positive", "negative", "uncertain"}:
+            raise ValueError("invalid review verdict")
+        if not self.has_alarm(alarm_id):
+            raise KeyError(alarm_id)
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                """INSERT INTO human_reviews (alarm_id, verdict, note, source, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(alarm_id) DO UPDATE SET verdict=excluded.verdict,
+                note=excluded.note, source=excluded.source, updated_at=excluded.updated_at""",
+                (alarm_id, verdict, note, source, timestamp),
+            )
+            db.execute(
+                """INSERT INTO audit_events
+                (action, subject_id, source, detail_json, created_at)
+                VALUES (?, ?, ?, ?, ?)""",
+                ("human_review", alarm_id, source, json.dumps({"verdict": verdict}), timestamp),
+            )
+        return self.get_review(alarm_id) or {}
+
+    def get_review(self, alarm_id: str) -> dict | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT alarm_id, verdict, note, source, updated_at FROM human_reviews WHERE alarm_id=?",
+                (alarm_id,),
+            ).fetchone()
+        return dict(row) if row else None
