@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from alarm_review.crip import CripAdapter, CripError
 from alarm_review.domain import AlarmRecord
 from alarm_review.review import ReviewService
 from alarm_review.storage import LocalStore
@@ -14,6 +15,7 @@ ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
 store = LocalStore(os.getenv("ALARM_REVIEW_DATABASE", ".data/reviews.sqlite3"))
 review_service = ReviewService(store)
+crip_adapter: CripAdapter | None = None
 
 
 class BatchCreate(BaseModel):
@@ -67,8 +69,21 @@ async def workbench():
 
 
 @app.get("/api/review-workbench")
-async def review_workbench():
-    return {"items": _SAMPLE_ALARMS}
+async def review_workbench(batch_id: str | None = Query(default=None)):
+    selected = store.get_batch(batch_id) if batch_id else store.latest_batch()
+    if selected is None:
+        return {"batch_id": None, "items": []}
+    batch, alarm_ids = selected
+    items = []
+    for alarm_id in alarm_ids:
+        result = ReviewService(store).get_alarm(alarm_id)
+        if result is None:
+            continue
+        item = result["alarm"]
+        item["ai"] = result["analysis"]["result"] if result["analysis"] else None
+        item["review"] = store.get_review(alarm_id)
+        items.append(item)
+    return {"batch_id": batch.batch_id, "items": items}
 
 
 @app.get("/api/alarms")
@@ -178,6 +193,20 @@ async def analyze_alarm(alarm_id: str):
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@app.get("/api/alarms/{alarm_id}/image")
+async def alarm_image(alarm_id: str):
+    alarm = store.get_alarm(alarm_id)
+    if alarm is None or not alarm.image_url:
+        raise HTTPException(status_code=404, detail="IMAGE_NOT_FOUND")
+    if crip_adapter is None:
+        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+    try:
+        from fastapi.responses import Response
+        return Response(await crip_adapter.image(alarm.image_url), media_type="image/jpeg")
+    except CripError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 @app.get("/api/alarms/{alarm_id}/review")

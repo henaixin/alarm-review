@@ -155,5 +155,25 @@ class CripAdapter:
         response = await self.request("GET", path, params={"current": 1, "page_size": 200})
         return _options(_records(response.json()), names, ids)
 
+    async def image(self, path: str) -> bytes:
+        """Fetch a JPEG from a CRIP relative media path."""
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            raise CripError("CRIP_IMAGE_URL_INVALID")
+        url = httpx.URL(self._url(path))
+        if "\\" in path or url.fragment or url.path.startswith(("/um/", "/usm/", "/cb/log/")):
+            raise CripError("CRIP_IMAGE_URL_INVALID")
+        for attempt in range(2):
+            try:
+                response = await self.request("GET", path)
+                break
+            except httpx.TransportError as exc:
+                if attempt:
+                    raise CripError(f"CRIP_IMAGE_TRANSPORT_{type(exc).__name__}") from None
+                await asyncio.sleep(0.1)
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+        if content_type != "image/jpeg" or not response.content.startswith(b"\xff\xd8\xff"):
+            raise CripError("CRIP_IMAGE_INVALID")
+        return response.content
+
     def _url(self, path: str) -> str:
         return str(self.config.base).rstrip("/") + "/" + path.lstrip("/")
