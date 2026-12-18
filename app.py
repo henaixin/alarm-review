@@ -27,7 +27,7 @@ def fail(e):
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    return (Path(__file__).parent / "static" / "index.html").read_text()
+    return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/health")
