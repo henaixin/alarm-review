@@ -4,20 +4,44 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 from pathlib import Path
+
+import httpx
 
 from .mcp import McpServer, serve_stdio
 from .query import AlarmQueryService
 from .runtime import RuntimeConfig, create_runtime
+from .typesafe import ENDPOINT
 
 VERSION = "0.6.0"
+
+CONFIG_TEMPLATE = """platform:
+  base_url: \"http://127.0.0.1:8081\"
+  username: \"admin\"
+  password_env: \"CRIP_PASSWD\"
+
+ai:
+  api_key_env: \"TYPESAFE_API_KEY\"
+  positive_threshold: 0.7
+  negative_threshold: 0.3
+
+mcp:
+  mode: \"stdio\"
+
+storage:
+  directory: \"%LOCALAPPDATA%/AlarmReview\"
+"""
 
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="AlarmReview")
     result.add_argument("--version", action="store_true")
     result.add_argument("--doctor", action="store_true")
+    result.add_argument("--check-network", action="store_true", help="check CRIP reachability")
+    result.add_argument("--check-ai", action="store_true", help="check AI endpoint reachability")
     result.add_argument("--mcp", action="store_true")
+    result.add_argument("--init-config", action="store_true", help="create a configuration template")
     result.add_argument("--config", type=Path)
     return result
 
@@ -27,6 +51,9 @@ def main(argv=None) -> int:
     if args.version:
         print(f"alarm-review {VERSION}")
         return 0
+    if args.init_config:
+        target = args.config or default_config_path()
+        return initialize_config(target)
     try:
         config = RuntimeConfig.from_file(args.config) if args.config else RuntimeConfig.from_env()
         if args.doctor:
@@ -36,6 +63,12 @@ def main(argv=None) -> int:
                 print("missing=" + ",".join(missing))
                 return 2
             print("credentials=present")
+            if args.check_network or args.check_ai:
+                checks = asyncio.run(check_network(config, args.check_network, args.check_ai))
+                for name, result in checks.items():
+                    print(f"{name}={result}")
+                if any(value != "reachable" for value in checks.values()):
+                    return 3
             return 0
         runtime = create_runtime(config)
         if args.mcp:
@@ -46,4 +79,38 @@ def main(argv=None) -> int:
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"config=invalid: {exc}")
         return 2
+
+
+def default_config_path() -> Path:
+    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".config"))
+    return root / "AlarmReview" / "config.yaml"
+
+
+def initialize_config(path: Path) -> int:
+    if path.exists():
+        print(f"config=exists\npath={path}")
+        return 2
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+    print(f"config=created\npath={path}")
+    return 0
+
+
+async def check_network(config: RuntimeConfig, check_crip: bool, check_ai: bool) -> dict[str, str]:
+    """Check configured endpoints without logging credentials or response bodies."""
+    checks: dict[str, str] = {}
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        if check_crip:
+            try:
+                response = await client.get(config.base.rstrip("/") + "/um/get_public_key")
+                checks["crip_network"] = "reachable" if response.status_code < 600 else "unreachable"
+            except httpx.HTTPError:
+                checks["crip_network"] = "unreachable"
+        if check_ai:
+            try:
+                response = await client.get(ENDPOINT)
+                checks["ai_network"] = "reachable" if response.status_code < 600 else "unreachable"
+            except httpx.HTTPError:
+                checks["ai_network"] = "unreachable"
+    return checks
 
