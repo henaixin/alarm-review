@@ -2,7 +2,7 @@
 
 本项目面向 Windows 10 x86，提供 CRIP 告警查询、复核批次、AI 辅助分析和人工复核能力。桌面客户端与本地 MCP 服务共用同一套核心逻辑。
 
-当前仓库正在从旧版 Demo 迁移到新架构。旧版 Demo 已完整归档到 `old_project/`，包括运行代码、静态页面、测试和依赖文件。根目录只保留当前产品文档、工程配置和后续新架构代码。
+当前版本提供 Windows x86 便携 ZIP。解压后双击 `AlarmReview.exe`，在页面中填写 CRIP 和 TypeSafe 连接信息即可开始使用。旧版 Demo 已完整归档到 `old_project/`。
 
 ## 支持环境
 
@@ -56,3 +56,5 @@ python mcp_entry.py
 ## 安全要求
 
 真实密码、API Key、token 和平台响应中的敏感信息不得提交到 Git。平台状态回写默认关闭，并需要明确授权。
+
+正式版本只发布 Windows x86 ZIP。解压后双击 `AlarmReview.exe` 启动，配置文件默认读取 exe 同目录的 `config.yaml`。

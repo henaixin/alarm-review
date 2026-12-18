@@ -10,7 +10,7 @@
   <main class="shell">
     <header class="topbar">
       <div><p class="eyebrow">CRIP · ALARM REVIEW</p><h1>告警查询与选择</h1></div>
-      <span class="connection"><i></i> 本地客户端</span>
+      <span class="connection"><i></i> 本地客户端 <button id="settings">连接配置</button></span>
     </header>
     <section class="filters" aria-label="告警筛选">
       <label>开始时间<input id="start-date" type="datetime-local"></label>
@@ -33,6 +33,17 @@
       <table><thead><tr><th><input id="select-all" type="checkbox" aria-label="全选"></th><th>时间</th><th>摄像头</th><th>算法</th><th>告警类型</th><th>平台状态</th><th>本地状态</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table>
     </div>
   </main>
+  <dialog id="settings-dialog">
+    <form method="dialog" id="settings-form">
+      <h2>连接配置</h2>
+      <label>CRIP 地址<input id="config-url" required placeholder="http://172.19.11.152:8081"></label>
+      <label>用户名<input id="config-user" value="admin"></label>
+      <label>密码<input id="config-password" type="password"></label>
+      <label>TypeSafe Key<input id="config-key" type="password"></label>
+      <p id="config-message" role="status"></p>
+      <button value="cancel">取消</button><button id="save-config" class="primary" value="default">保存并连接</button>
+    </form>
+  </dialog>
   <script src="/static/client.js"></script>
 </body>
 </html>

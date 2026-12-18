@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import sys
+import webbrowser
 from pathlib import Path
 
 import httpx
@@ -14,7 +16,7 @@ from .query import AlarmQueryService
 from .runtime import RuntimeConfig, create_runtime
 from .typesafe import ENDPOINT
 
-VERSION = "0.6.0"
+VERSION = "0.8.0"
 
 CONFIG_TEMPLATE = """platform:
   base_url: \"http://127.0.0.1:8081\"
@@ -54,6 +56,8 @@ def main(argv=None) -> int:
     if args.init_config:
         target = args.config or default_config_path()
         return initialize_config(target)
+    if not any((args.version, args.doctor, args.check_network, args.check_ai, args.mcp, args.init_config, args.config)):
+        return launch_web()
     try:
         if args.config:
             config = RuntimeConfig.from_file(args.config)
@@ -86,8 +90,24 @@ def main(argv=None) -> int:
 
 
 def default_config_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "config.yaml"
     root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".config"))
     return root / "AlarmReview" / "config.yaml"
+
+
+def launch_web() -> int:
+    """Start the local browser client for a double-click launch."""
+    config_path = default_config_path()
+    if not config_path.exists():
+        initialize_config(config_path)
+    os.environ["ALARM_REVIEW_CONFIG"] = str(config_path)
+    import uvicorn
+
+    url = "http://127.0.0.1:8090/"
+    webbrowser.open(url)
+    uvicorn.run("client.app:app", host="127.0.0.1", port=8090, log_level="info")
+    return 0
 
 
 def initialize_config(path: Path) -> int:
