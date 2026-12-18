@@ -25,8 +25,6 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
     name="AlarmReview",
     debug=False,
@@ -34,4 +32,12 @@ exe = EXE(
     strip=False,
     upx=True,
     console=True,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    name="AlarmReview",
 )
