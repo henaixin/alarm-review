@@ -27,7 +27,7 @@ def fail(e):
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    return (Path(__file__).parent / "static" / "index.html").read_text()
+    return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/health")
@@ -97,7 +97,7 @@ async def search(q: Search):
     state = store.state()
     next_cache = {}
     for r in rows:
-        key = str(r.get("id") or r["alert_id"])
+        key = str(r.get("data_id") or r.get("id") or r["alert_id"])
         next_cache[key] = r
         item = dict(r)
         item["key"] = key

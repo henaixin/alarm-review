@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  source-release:
+    name: Build release bundle
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86
+      - name: Install dependencies
+        run: python -m pip install -r old_project/requirements.txt ruff
+      - name: Verify tests
+        run: |
+          ruff check old_project
+          python -m pytest -q old_project/tests
+      - name: Create source bundle
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}"
+          $staging = "release/AlarmReview-$version"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item -Recurse -Force old_project, README.md, docs, $staging
+          Compress-Archive -Path "$staging/*" -DestinationPath "AlarmReview-$version-source.zip"
+          (Get-FileHash "AlarmReview-$version-source.zip" -Algorithm SHA256).Hash | Out-File "SHA256SUMS.txt" -Encoding ascii
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            AlarmReview-${{ github.ref_name }}-source.zip
+            SHA256SUMS.txt
+          generate_release_notes: true

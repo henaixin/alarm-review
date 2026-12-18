@@ -4,8 +4,10 @@ import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import httpx
+import yaml
 from config import Config
 from crip import Crip, UpstreamError
 from models import Search
@@ -16,6 +18,9 @@ KEYWORDS = ("烟火", "smoke")
 
 def parser():
     a = argparse.ArgumentParser(description=__doc__)
+    a.add_argument("--version", action="store_true", help="print the application version")
+    a.add_argument("--doctor", action="store_true", help="validate local configuration")
+    a.add_argument("--config", type=Path, help="YAML configuration file")
     a.add_argument("--list-algorithms", action="store_true")
     a.add_argument("--list-tasks", action="store_true")
     a.add_argument("--algorithm", help="algorithm name substring (default: 烟火/smoke)")
@@ -53,7 +58,8 @@ def to_degree(result, args):
 
 
 async def run(args, config=None, client=None):
-    config = config or Config()
+    if config is None:
+        config = Config.from_file(args.config) if args.config else Config()
     if not config.crip_configured:
         print("CRIP_CONFIG_REQUIRED (set CRIP_PASSWORD)")
         return 2
@@ -139,7 +145,23 @@ async def run(args, config=None, client=None):
 
 
 def main(argv=None):
-    return asyncio.run(run(parser().parse_args(argv)))
+    args = parser().parse_args(argv)
+    if args.version:
+        print("alarm-review 0.1.0")
+        return 0
+    if args.doctor:
+        try:
+            config = Config.from_file(args.config) if args.config else Config()
+            print(f"config=ok\ncrip_base={config.base}\ndatabase={config.database}")
+            if not config.crip_configured:
+                print("crip_credentials=missing")
+                return 2
+            print("crip_credentials=present")
+            return 0
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            print(f"config=invalid: {exc}")
+            return 2
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
