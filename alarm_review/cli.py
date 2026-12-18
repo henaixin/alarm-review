@@ -55,7 +55,11 @@ def main(argv=None) -> int:
         target = args.config or default_config_path()
         return initialize_config(target)
     try:
-        config = RuntimeConfig.from_file(args.config) if args.config else RuntimeConfig.from_env()
+        if args.config:
+            config = RuntimeConfig.from_file(args.config)
+        else:
+            config_path = default_config_path()
+            config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
         if args.doctor:
             missing = [name for name, value in (("CRIP_URL", config.base), ("CRIP_USER", config.username), ("CRIP_PASSWD", config.password)) if not value]
             print(f"config=ok\ndatabase={config.database}")
