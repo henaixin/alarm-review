@@ -33,6 +33,14 @@ jobs:
       - name: Smoke test executable
         shell: pwsh
         run: .\dist\AlarmReview\AlarmReview.exe --version
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          iscc "/DMyAppVersion=$version" packaging/AlarmReview.iss
       - name: Assemble portable package
         shell: pwsh
         run: |
@@ -44,10 +52,12 @@ jobs:
           Copy-Item -Recurse -Force docs $package
           Compress-Archive -Path "$package/*" -DestinationPath "AlarmReview-$version-win32.zip"
           (Get-FileHash "AlarmReview-$version-win32.zip" -Algorithm SHA256).Hash | Out-File "SHA256SUMS.txt" -Encoding ascii
+          (Get-FileHash "installer-output/AlarmReview-$($version.TrimStart('v'))-setup.exe" -Algorithm SHA256).Hash | Add-Content "SHA256SUMS.txt"
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
             AlarmReview-${{ github.ref_name }}-win32.zip
+            installer-output/AlarmReview-*-setup.exe
             SHA256SUMS.txt
           generate_release_notes: true
