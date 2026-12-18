@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CRIP 告警复核</title>
+  <link rel="stylesheet" href="/static/client.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div><p class="eyebrow">CRIP · ALARM REVIEW</p><h1>告警查询与选择</h1></div>
+      <span class="connection"><i></i> 本地客户端</span>
+    </header>
+    <section class="filters" aria-label="告警筛选">
+      <label>摄像头<select id="camera"><option value="">全部摄像头</option><option value="cam-1">展厅右</option><option value="cam-2">仓库入口</option></select></label>
+      <label>算法<select id="algorithm"><option value="">全部算法</option><option value="alg-1">人员入侵识别</option><option value="alg-2">烟火识别</option></select></label>
+      <label>告警类型<select id="alert-type"><option value="">全部类型</option><option>人员入侵识别</option><option>烟火识别</option></select></label>
+      <label>人工状态<select id="human-review"><option value="">全部状态</option><option value="pending">待复核</option><option value="completed">已完成</option></select></label>
+      <button id="search" class="primary">查询</button>
+    </section>
+    <section class="toolbar"><span id="summary">正在加载…</span><span id="selected">已选择 0 条</span><button id="select-page">全选当前页</button><button id="clear-selection">清空选择</button><button id="batch" class="primary" disabled>加入复核批次</button></section>
+    <section id="loading" class="state">正在加载告警…</section>
+    <section id="empty" class="state" hidden>没有符合条件的告警</section>
+    <div id="table-wrap" class="table-wrap" hidden>
+      <table><thead><tr><th><input id="select-all" type="checkbox" aria-label="全选"></th><th>时间</th><th>摄像头</th><th>算法</th><th>告警类型</th><th>平台状态</th><th>本地状态</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+  </main>
+  <script src="/static/client.js"></script>
+</body>
+</html>

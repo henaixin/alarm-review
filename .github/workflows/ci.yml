@@ -27,6 +27,10 @@ jobs:
       - name: Pytest
         working-directory: old_project
         run: python -m pytest -q
+      - name: New architecture tests
+        run: python -m pytest -q tests
+      - name: New architecture Ruff
+        run: ruff check alarm_review client tests
 
   windows-x86:
     name: Windows x86 smoke
@@ -51,6 +55,10 @@ jobs:
       - name: Pytest
         working-directory: old_project
         run: python -m pytest -q
+      - name: New architecture tests
+        run: python -m pytest -q tests
+      - name: New architecture Ruff
+        run: ruff check alarm_review client tests
       - name: Package smoke placeholder
         shell: pwsh
         run: |
