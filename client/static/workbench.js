@@ -37,6 +37,13 @@ function select(item) {
 
 async function load() {
   try {
+    const configResponse = await fetch('/api/config');
+    if (configResponse.ok) {
+      const config = await configResponse.json();
+      if (config.provider === 'typesafe' || config.provider === 'alibaba') {
+        $('review-provider').value = config.provider;
+      }
+    }
     const response = await fetch('/api/review-workbench');
     if (!response.ok) throw new Error('load failed');
     state.items = (await response.json()).items || [];
@@ -50,7 +57,19 @@ async function load() {
 async function analyze() {
   if (!state.current) return;
   $('analysis-status').textContent = '分析中';
-  const response = await fetch(`/api/alarms/${encodeURIComponent(state.current.alarm_id)}/analyze`, {method: 'POST'});
+  const provider = $('review-provider').value;
+  const headers = {'X-Review-Provider': provider};
+  const key = $('review-key').value;
+  const endpoint = $('review-endpoint').value;
+  const model = $('review-model').value;
+  if (provider === 'alibaba') {
+    if (key) headers['X-Alibaba-Key'] = key;
+    if (endpoint) headers['X-Alibaba-Endpoint'] = endpoint;
+    if (model) headers['X-Alibaba-Model'] = model;
+  } else if (key) {
+    headers['X-TypeSafe-Key'] = key;
+  }
+  const response = await fetch(`/api/alarms/${encodeURIComponent(state.current.alarm_id)}/analyze`, {method: 'POST', headers});
   if (!response.ok) { $('analysis-status').textContent = '分析失败'; return; }
   state.current.ai = await response.json();
   select(state.current);

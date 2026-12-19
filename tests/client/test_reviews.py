@@ -35,3 +35,50 @@ def test_review_can_seed_alarm_and_reject_mismatch(tmp_path, monkeypatch):
             json={"verdict": "negative", "alarm": {"data_id": "other"}},
         )
         assert mismatch.status_code == 400
+
+
+def test_analyze_rejects_invalid_provider_override():
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/missing/analyze",
+            headers={"X-Review-Provider": "unknown"},
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
+
+
+def test_analyze_rejects_empty_provider_override():
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/missing/analyze",
+            headers={"X-Review-Provider": ""},
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
+
+
+def test_analyze_rejects_invalid_alibaba_endpoint_override():
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/missing/analyze",
+            headers={
+                "X-Review-Provider": "alibaba",
+                "X-Alibaba-Key": "key",
+                "X-Alibaba-Endpoint": "https://example.test:70000/chat/completions",
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "INVALID_ALIBABA_CONFIG"
+
+
+def test_analyze_requires_alibaba_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "runtime_config", client_app.runtime_config.with_overrides(provider="alibaba"))
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    client_app.store.upsert_alarm(AlarmRecord.from_crip({"data_id": "data-3", "url": "/media/a.jpg"}))
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/data-3/analyze",
+            headers={"X-Review-Provider": "alibaba"},
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "ALIBABA_KEY_REQUIRED"

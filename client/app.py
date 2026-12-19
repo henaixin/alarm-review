@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,7 +23,7 @@ app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
 config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
 try:
     runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
-except (OSError, ValueError, TypeError, KeyError):
+except OSError:
     runtime_config = RuntimeConfig.from_env()
 store = LocalStore(runtime_config.database)
 runtime: Runtime = create_runtime(runtime_config)
@@ -52,6 +52,10 @@ class ConnectionConfig(BaseModel):
     username: str = Field(default="admin", max_length=200)
     password: str = Field(default="", max_length=500)
     typesafe_key: str = Field(default="", max_length=1000)
+    provider: Literal["typesafe", "alibaba"] | None = None
+    alibaba_key: str = Field(default="", max_length=1000)
+    alibaba_endpoint: str = Field(default="", max_length=1000)
+    alibaba_model: str = Field(default="", max_length=200)
 
 
 def config_path() -> Path:
@@ -66,12 +70,27 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     global store, review_service, crip_adapter, runtime, runtime_config, query_service
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "platform": {"base_url": values.base_url, "username": values.username,
-                     "password": values.password},
-        "ai": {"api_key": values.typesafe_key},
-        "storage": {"database": str(store.path)},
+    payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    payload = payload or {}
+    payload["platform"] = {
+        **(payload.get("platform") or {}),
+        "base_url": values.base_url,
+        "username": values.username,
+        "password": values.password,
     }
+    payload["ai"] = {**(payload.get("ai") or {}), "api_key": values.typesafe_key}
+    if values.provider is not None:
+        payload["ai"]["provider"] = values.provider
+    if values.alibaba_key or values.alibaba_endpoint or values.alibaba_model:
+        alibaba = {**(payload["ai"].get("alibaba") or {})}
+        if values.alibaba_key:
+            alibaba["key"] = values.alibaba_key
+        if values.alibaba_endpoint:
+            alibaba["endpoint"] = values.alibaba_endpoint
+        if values.alibaba_model:
+            alibaba["model"] = values.alibaba_model
+        payload["ai"]["alibaba"] = alibaba
+    payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}
     path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
     settings = RuntimeConfig.from_file(path)
     runtime_config = settings
@@ -114,7 +133,11 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
-    return {"path": str(config_path()), "configured": runtime is not None}
+    return {
+        "path": str(config_path()),
+        "configured": runtime is not None,
+        "provider": runtime_config.provider,
+    }
 
 
 @app.post("/api/config")
@@ -252,11 +275,33 @@ async def get_alarm(alarm_id: str):
 
 
 @app.post("/api/alarms/{alarm_id}/analyze")
-async def analyze_alarm(alarm_id: str):
+async def analyze_alarm(alarm_id: str, request: Request):
+    provider_header = request.headers.get("X-Review-Provider")
+    if provider_header == "":
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    provider = provider_header or runtime_config.provider
+    if provider is not None and provider not in {"typesafe", "alibaba"}:
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    key_header = request.headers.get("X-Alibaba-Key" if provider == "alibaba" else "X-TypeSafe-Key")
+    key = key_header or None
+    endpoint = request.headers.get("X-Alibaba-Endpoint") if provider == "alibaba" else None
+    model = request.headers.get("X-Alibaba-Model") if provider == "alibaba" else None
     try:
-        return await review_service.analyze(alarm_id)
+        service = review_service
+        if any(value is not None for value in (request.headers.get("X-Review-Provider"), key_header, endpoint, model)):
+            settings = runtime_config.with_overrides(provider=provider, key=key,
+                                                      endpoint=endpoint, model=model)
+            service = create_runtime(settings, client=runtime.client).review
+        active_key = key or (runtime_config.alibaba_key if provider == "alibaba" else runtime_config.typesafe_key)
+        if not active_key:
+            if provider == "alibaba":
+                raise HTTPException(status_code=400, detail="ALIBABA_KEY_REQUIRED")
+            raise HTTPException(status_code=400, detail="TYPESAFE_KEY_REQUIRED")
+        return await service.analyze(alarm_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="INVALID_ALIBABA_CONFIG") from None
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 

@@ -1,0 +1,7 @@
+{
+  "commands": {
+    "test": "uv run pytest",
+    "lint": "uv run ruff check .",
+    "timeout_ms": 300000
+  }
+}
