@@ -1,0 +1,72 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from alibaba import analyze, parse
+from config import Config
+from crip import UpstreamError
+
+
+def test_alibaba_parse_json_and_invalid_box():
+    content = json.dumps({
+        "verdict": "positive",
+        "confidence": 0.8,
+        "box": {"left": 0, "top": 0, "right": 2, "bottom": 1},
+    })
+    result = parse({"choices": [{"message": {"content": content}}]})
+    assert result["verdict"] == "positive"
+    assert result["box"] is None
+
+
+@pytest.mark.parametrize("content", ["{}", "not json", '{"verdict":"bad","confidence":0.5}'])
+def test_alibaba_parse_rejects_invalid_result(content):
+    with pytest.raises(UpstreamError, match="ALIBABA_RESPONSE_INVALID"):
+        parse({"choices": [{"message": {"content": content}}]})
+
+
+def test_alibaba_analyze_uses_compatible_endpoint_and_model():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        assert request.headers["Authorization"] == "Bearer key"
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": '{"verdict":"negative","confidence":0.9,"box":null}'
+        }}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await analyze(
+                client, Config(alibaba_model="qwen-test"), "key", b"image", "alarm"
+            )
+
+    result = asyncio.run(run())
+    assert seen["model"] == "qwen-test"
+    assert seen["messages"][0]["content"][1]["type"] == "image_url"
+    assert result["verdict"] == "negative"
+
+
+def test_config_rejects_unknown_provider():
+    with pytest.raises(ValueError, match="Invalid review provider"):
+        Config(provider="unknown")
+
+
+def test_environment_overrides_yaml(monkeypatch, tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        "provider: alibaba\n"
+        "alibaba:\n"
+        "  endpoint: https://yaml.example/v1/chat/completions\n"
+        "  model: yaml-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ALARM_REVIEW_CONFIG", str(config_file))
+    monkeypatch.setenv("ALIBABA_MODEL", "env-model")
+    monkeypatch.delenv("REVIEW_PROVIDER", raising=False)
+    monkeypatch.delenv("ALIBABA_ENDPOINT", raising=False)
+    config = Config()
+    assert config.provider == "alibaba"
+    assert config.alibaba_endpoint == "https://yaml.example/v1/chat/completions"
+    assert config.alibaba_model == "env-model"
