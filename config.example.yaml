@@ -1,0 +1,8 @@
+# Environment variables override these values.
+provider: typesafe
+typesafe:
+  key: ""
+alibaba:
+  key: ""
+  endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+  model: qwen-vl-max
