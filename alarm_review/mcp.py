@@ -152,4 +152,3 @@ async def serve_stdio(server: McpServer):
             response = await server.handle(json.loads(line))
             sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
             sys.stdout.flush()
-

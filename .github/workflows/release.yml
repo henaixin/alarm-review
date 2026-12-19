@@ -24,7 +24,10 @@ jobs:
       - name: Verify tests and lint
         run: |
           ruff check alarm_review client tests
-          python -m pytest -q old_project/tests tests
+          python -m pytest -q tests
+          Push-Location old_project
+          python -m pytest -q tests
+          Pop-Location
       - name: Check interpreter architecture
         shell: pwsh
         run: python -c "import struct; assert struct.calcsize('P') == 4, 'Expected 32-bit Python'"

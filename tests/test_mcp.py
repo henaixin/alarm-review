@@ -28,4 +28,3 @@ def test_json_rpc_tools_list(tmp_path):
     mcp, _ = server(tmp_path)
     result = asyncio.run(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
     assert result["result"]["tools"]
-

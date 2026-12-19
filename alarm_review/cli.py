@@ -139,4 +139,3 @@ async def check_network(config: RuntimeConfig, check_crip: bool, check_ai: bool)
             except httpx.HTTPError:
                 checks["ai_network"] = "unreachable"
     return checks
-
