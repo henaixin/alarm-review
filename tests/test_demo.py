@@ -205,6 +205,28 @@ def test_missing_key(web):
     assert response.json() == {"error": "TYPESAFE_KEY_REQUIRED"}
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {
+            "X-Review-Provider": "alibaba",
+            "X-Alibaba-Key": "mock-key",
+            "X-Alibaba-Endpoint": "ftp://invalid.example/model",
+        },
+        {
+            "X-Review-Provider": "alibaba",
+            "X-Alibaba-Key": "mock-key",
+            "X-Alibaba-Model": "   ",
+        },
+    ],
+)
+def test_alibaba_header_overrides_are_validated(web, headers):
+    search(web)
+    response = web.post("/api/alarms/11/analyze", headers=headers)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "INVALID_ALIBABA_CONFIG"
+
+
 @pytest.mark.parametrize("source", ["header", "config"])
 def test_analyze(web, monkeypatch, source):
     search(web)
