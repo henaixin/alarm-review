@@ -194,6 +194,7 @@ async def ai(key, request: Request):
         if provider == "alibaba":
             active_config = replace(
                 config,
+                provider="alibaba",
                 alibaba_endpoint=request.headers.get("X-Alibaba-Endpoint")
                 or config.alibaba_endpoint,
                 alibaba_model=request.headers.get("X-Alibaba-Model") or config.alibaba_model,

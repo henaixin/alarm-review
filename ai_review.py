@@ -65,8 +65,9 @@ async def run(args, config=None, client=None):
         crip = Crip(config, client)
         adapter = alibaba if config.provider == "alibaba" else typesafe
         key = config.alibaba_key if config.provider == "alibaba" else config.typesafe_key
+        key_required = f"{config.provider.upper()}_KEY_REQUIRED"
         if args.apply and not key and not args.degree:
-            print("TYPESAFE_KEY_REQUIRED: refusing --apply")
+            print(f"{key_required}: refusing --apply")
             return 2
         algorithms = await crip.algorithms()
         if args.list_algorithms:
@@ -114,7 +115,7 @@ async def run(args, config=None, client=None):
             print(" | ".join(str(h) for h in head))
             result = None
             if not key:
-                print("  TYPESAFE_KEY_REQUIRED")
+                print(f"  {key_required}")
             else:
                 try:
                     photo = await crip.image(row.get("url", ""))
