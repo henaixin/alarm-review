@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from alarm_review.crip import CripAdapter, CripError
 from alarm_review.domain import AlarmRecord
 from alarm_review.query import AlarmQueryService
+from alarm_review.review import ReviewService
 from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
 from alarm_review.storage import LocalStore
 
@@ -131,7 +132,14 @@ async def alarms(
     archived: int | None = Query(default=None), human_review: str | None = Query(default=None),
 ):
     if not runtime_config.base or not runtime_config.username or not runtime_config.password:
-        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+        rows = _SAMPLE_ALARMS
+        if algorithm_id:
+            rows = [row for row in rows if row["algorithm"]["id"] == algorithm_id]
+        if degree is not None:
+            rows = [row for row in rows if row["platform_status"]["degree"] == degree]
+        if archived is not None:
+            rows = [row for row in rows if row["platform_status"]["archived"] == archived]
+        return {"items": rows, "total": len(rows), "page": 1, "page_size": len(rows)}
     query = {"start_date": start_date, "end_date": end_date, "camera": camera_id,
              "algorithm_id": algorithm_id, "task_id": task_id, "alert_type": alert_type,
              "degree": degree, "handle_status": handle_status, "archived": archived,
@@ -160,7 +168,7 @@ async def review_workbench(batch_id: str | None = Query(default=None)):
     batch, alarm_ids = selected
     items = []
     for alarm_id in alarm_ids:
-        result = review_service.get_alarm(alarm_id)
+        result = ReviewService(store).get_alarm(alarm_id)
         if result:
             item = result["alarm"]
             item["ai"] = result["analysis"]["result"] if result["analysis"] else None
@@ -172,7 +180,9 @@ async def review_workbench(batch_id: str | None = Query(default=None)):
 @app.get("/api/options")
 async def options():
     if not runtime_config.base or not runtime_config.username or not runtime_config.password:
-        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+        return {"cameras": [{"id": "cam-1", "name": "展厅右"}, {"id": "cam-2", "name": "仓库入口"}],
+                "algorithms": [{"id": "alg-1", "name": "人员入侵识别"}, {"id": "alg-2", "name": "烟火识别"}],
+                "tasks": [{"id": "task-1", "name": "默认任务"}]}
     try:
         return await query_service.options()
     except (CripError, OSError, ValueError) as exc:
