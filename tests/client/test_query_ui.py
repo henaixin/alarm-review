@@ -14,6 +14,12 @@ def test_query_page_is_utf8_and_has_selection_controls():
     assert 'id="degree"' in response.text
 
 
+def test_static_assets_are_served():
+    with TestClient(app) as client:
+        assert client.get("/static/client.css").status_code == 200
+        assert client.get("/static/client.js").status_code == 200
+
+
 def test_workbench_page_has_review_controls():
     with TestClient(app) as client:
         response = client.get("/workbench")
