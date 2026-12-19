@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Python quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r old_project/requirements.txt ruff
+      - name: Ruff
+        working-directory: old_project
+        run: ruff check .
+      - name: Pytest
+        working-directory: old_project
+        run: python -m pytest -q
+      - name: New architecture tests
+        run: python -m pytest -q tests
+      - name: New architecture Ruff
+        run: ruff check alarm_review client tests
+
+  windows-x86:
+    name: Windows x86 smoke
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r old_project/requirements.txt ruff
+      - name: Check interpreter architecture
+        shell: pwsh
+        run: |
+          python -c "import struct; assert struct.calcsize('P') == 4, 'Expected 32-bit Python'"
+          python --version
+      - name: Ruff
+        working-directory: old_project
+        run: ruff check .
+      - name: Pytest
+        working-directory: old_project
+        run: python -m pytest -q
+      - name: New architecture tests
+        run: python -m pytest -q tests
+      - name: New architecture Ruff
+        run: ruff check alarm_review client tests
+      - name: Package smoke placeholder
+        shell: pwsh
+        run: |
+          if (Test-Path packaging) {
+            Write-Host "Packaging directory detected. Packaging job will be enabled by M1 implementation."
+          } else {
+            Write-Host "Packaging implementation is not present yet. Source and test checks completed."
+          }
+
+  crip-live-smoke:
+    name: CRIP read-only smoke
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64, crip-internal]
+    environment: CRIP
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r old_project/requirements.txt
+      - name: Run read-only CRIP smoke
+        env:
+          CRIP_URL: ${{ secrets.URL }}
+          CRIP_USER: ${{ secrets.USER }}
+          CRIP_PASSWD: ${{ secrets.PASSWD }}
+        run: PYTHONPATH=. python tools/live_crip_smoke.py

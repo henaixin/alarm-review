@@ -1,0 +1,70 @@
+const state = {items: [], current: null};
+const $ = id => document.getElementById(id);
+const labels = {positive: '正报', negative: '误报', uncertain: '存疑'};
+
+function renderQueue() {
+  $('queue-count').textContent = `${state.items.length} 条`;
+  $('queue').replaceChildren(...state.items.map(item => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.className = state.current?.alarm_id === item.alarm_id ? 'queue-item active' : 'queue-item';
+    button.textContent = `${item.alert_type || '告警'} · ${item.camera?.name || '未知摄像头'}\n${item.created_at || ''}`;
+    button.onclick = () => select(item);
+    li.append(button);
+    return li;
+  }));
+  $('queue-loading').hidden = true;
+}
+
+function select(item) {
+  state.current = item;
+  $('alarm-title').textContent = item.alert_type || '告警';
+  $('alarm-time').textContent = item.created_at || '';
+  $('camera-name').textContent = item.camera?.name || '—';
+  $('algorithm-name').textContent = item.algorithm?.name || '—';
+  $('alert-type').textContent = item.alert_type || '—';
+  $('review-note').value = item.review?.note || '';
+  $('analyze').disabled = false;
+  const image = $('alarm-image');
+  image.hidden = !item.image_url;
+  $('no-image').hidden = Boolean(item.image_url);
+  if (item.image_url) image.src = `/api/alarms/${encodeURIComponent(item.alarm_id)}/image`;
+  $('analysis-status').textContent = item.ai?.verdict ? `AI ${labels[item.ai.verdict] || item.ai.verdict}` : '未分析';
+  $('ai-summary').textContent = item.ai?.verdict ? `判断为${labels[item.ai.verdict] || item.ai.verdict}` : '尚未运行 AI 分析';
+  $('ai-reason').textContent = item.ai?.confidence == null ? '' : `置信度 ${(item.ai.confidence * 100).toFixed(1)}%`;
+  renderQueue();
+}
+
+async function load() {
+  try {
+    const response = await fetch('/api/review-workbench');
+    if (!response.ok) throw new Error('load failed');
+    state.items = (await response.json()).items || [];
+    if (state.items.length) select(state.items[0]); else renderQueue();
+  } catch (error) {
+    $('queue-loading').hidden = true;
+    $('workbench-error').hidden = false;
+  }
+}
+
+async function analyze() {
+  if (!state.current) return;
+  $('analysis-status').textContent = '分析中';
+  const response = await fetch(`/api/alarms/${encodeURIComponent(state.current.alarm_id)}/analyze`, {method: 'POST'});
+  if (!response.ok) { $('analysis-status').textContent = '分析失败'; return; }
+  state.current.ai = await response.json();
+  select(state.current);
+}
+
+async function save(verdict) {
+  if (!state.current) return;
+  const response = await fetch(`/api/alarms/${encodeURIComponent(state.current.alarm_id)}/review`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({verdict, note: $('review-note').value})
+  });
+  $('save-status').textContent = response.ok ? `已保存${labels[verdict]}结果` : '保存失败';
+}
+
+$('analyze').onclick = analyze;
+document.querySelectorAll('[data-verdict]').forEach(button => { button.onclick = () => save(button.dataset.verdict); });
+load();

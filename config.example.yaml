@@ -1,0 +1,15 @@
+platform:
+  base_url: "http://127.0.0.1:8081"
+  username: "admin"
+  password_env: "CRIP_PASSWD"
+
+ai:
+  api_key_env: "TYPESAFE_API_KEY"
+  positive_threshold: 0.7
+  negative_threshold: 0.3
+
+mcp:
+  mode: "stdio"
+
+storage:
+  directory: "%LOCALAPPDATA%/AlarmReview"
