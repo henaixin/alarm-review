@@ -174,7 +174,9 @@ class LocalStore:
             ).fetchone()
             if batch is None:
                 raise KeyError(batch_id)
-            if batch["status"] in {"completed", "completed_with_errors", "failed", "cancelled"}:
+            if batch["status"] in {
+                "cancelling", "completed", "completed_with_errors", "failed", "cancelled",
+            }:
                 raise ValueError("cannot add items to a terminal batch")
             for alarm in alarms:
                 self._upsert_alarm_connection(db, alarm, timestamp)
@@ -346,6 +348,12 @@ class LocalStore:
             "SELECT status FROM review_items WHERE batch_id=?", (batch_id,)
         )]
         if not statuses:
+            if batch["status"] == "cancelling":
+                db.execute(
+                    "UPDATE review_batches SET status='cancelled', updated_at=? "
+                    "WHERE batch_id=?",
+                    (timestamp, batch_id),
+                )
             return
         if any(status in {"queued", "retrying", "running"} for status in statuses):
             next_status = "cancelling" if batch["status"] == "cancelling" else "running"

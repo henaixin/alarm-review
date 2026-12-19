@@ -137,6 +137,17 @@ def test_cancel_marks_running_analysis_job_terminal(tmp_path):
     assert job["status"] == "cancelled"
 
 
+def test_cancel_empty_batch_closes_and_rejects_append(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch("空批次")
+
+    assert store.cancel_batch(batch_id)
+    assert store.get_batch(batch_id)[0].status == "cancelled"
+
+    with pytest.raises(ValueError, match="terminal batch"):
+        store.add_to_batch(batch_id, [AlarmRecord.from_crip({"data_id": "late-item"})])
+
+
 def test_cancel_requeues_no_running_result(tmp_path):
     store = LocalStore(tmp_path / "review.sqlite3")
     batch_id = store.create_batch("取消批次")
