@@ -104,9 +104,11 @@ def launch_web() -> int:
     os.environ["ALARM_REVIEW_CONFIG"] = str(config_path)
     import uvicorn
 
+    from client.app import app as client_app
+
     url = "http://127.0.0.1:8090/"
     webbrowser.open(url)
-    uvicorn.run("client.app:app", host="127.0.0.1", port=8090, log_level="info")
+    uvicorn.run(client_app, host="127.0.0.1", port=8090, log_level="info")
     return 0
 
 
