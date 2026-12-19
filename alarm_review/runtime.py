@@ -11,7 +11,7 @@ import httpx
 import yaml
 
 from .alibaba import AlibabaAdapter
-from .crip import CripAdapter
+from .crip import CripAdapter, CripError
 from .review import ReviewService
 from .storage import LocalStore
 from .typesafe import TypeSafeAdapter
@@ -129,7 +129,7 @@ def from_environment(store: LocalStore) -> Runtime | None:
     client = httpx.AsyncClient(timeout=30, trust_env=False)
     crip = CripAdapter(config, client)
     settings = RuntimeConfig.from_env()
-    analyzer = _build_analyzer(settings, client, crip.image)
+    analyzer = _build_analyzer(settings, client, _photo_provider(crip))
     review = ReviewService(store, analyzer)
     return Runtime(crip=crip, review=review, client=client)
 
@@ -148,7 +148,7 @@ def create_runtime(config: RuntimeConfig | None = None, *, client=None, analyzer
     crip = CripAdapter(platform, client)
     store = LocalStore(settings.database)
     if analyzer is None:
-        analyzer = _build_analyzer(settings, client, crip.image)
+        analyzer = _build_analyzer(settings, client, _photo_provider(crip))
     return Runtime(crip=crip, review=ReviewService(store, analyzer), client=client)
 
 
@@ -167,17 +167,28 @@ def _secret_setting(configured: object, environment_name: str) -> str:
 def _validate_alibaba(endpoint: str, model: str) -> None:
     if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in endpoint):
         raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
+    if "\\" in endpoint:
+        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
     try:
         parsed = urlparse(endpoint)
         port = parsed.port
     except ValueError:
         raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL") from None
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
         raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
-    if not model.strip():
+    if not model.strip() or any(ord(character) < 0x20 or ord(character) == 0x7F for character in model):
         raise ValueError("Invalid Alibaba model. It must not be empty")
+
+
+def _photo_provider(crip: CripAdapter):
+    async def fetch(alarm) -> bytes:
+        if not alarm.image_url:
+            raise CripError("CRIP_IMAGE_URL_INVALID")
+        return await crip.image(alarm.image_url)
+
+    return fetch
 
 
 def _build_analyzer(settings: RuntimeConfig, client, photo_provider):

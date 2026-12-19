@@ -24,6 +24,19 @@ def test_config_rejects_unknown_provider():
         RuntimeConfig("", "admin", "", "", "", provider="unknown")
 
 
+def test_alibaba_config_rejects_model_control_character():
+    with pytest.raises(ValueError, match="Invalid Alibaba model"):
+        RuntimeConfig("", "admin", "", "", "", provider="alibaba",
+                      alibaba_key="key", alibaba_model="qwen\x01model")
+
+
+def test_alibaba_config_rejects_endpoint_userinfo_and_backslash():
+    for endpoint in ("https://user:pass@example.test/model", "https://host\\@evil.test/model"):
+        with pytest.raises(ValueError, match="Invalid Alibaba endpoint"):
+            RuntimeConfig("", "admin", "", "", "", provider="alibaba",
+                          alibaba_key="key", alibaba_endpoint=endpoint)
+
+
 def test_environment_overrides_yaml_for_provider_values(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     config.write_text(

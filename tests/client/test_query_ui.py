@@ -27,6 +27,8 @@ def test_workbench_page_has_review_controls():
     assert "告警复核工作台" in response.text
     assert 'id="analyze"' in response.text
     assert 'data-verdict="positive"' in response.text
+    assert 'id="review-provider"' in response.text
+    assert 'id="review-endpoint"' in response.text
 
 
 def test_alarm_query_filters_stable_schema():

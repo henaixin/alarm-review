@@ -27,6 +27,14 @@
       <aside class="result-panel panel" aria-label="复核结果">
         <div class="panel-heading"><h2>复核结果</h2><span id="analysis-status" class="status">未分析</span></div>
         <div id="ai-result" class="result-card"><strong>AI 结论</strong><p id="ai-summary">尚未运行 AI 分析</p><p id="ai-reason" class="muted"></p></div>
+        <label for="review-provider">AI Provider</label>
+        <select id="review-provider"><option value="typesafe">TypeSafe</option><option value="alibaba">Alibaba</option></select>
+        <label for="review-key">Provider Key</label>
+        <input id="review-key" type="password" autocomplete="off" placeholder="可选，覆盖配置">
+        <label for="review-endpoint">Alibaba Endpoint</label>
+        <input id="review-endpoint" autocomplete="off" placeholder="可选，覆盖配置">
+        <label for="review-model">Alibaba Model</label>
+        <input id="review-model" autocomplete="off" placeholder="可选，覆盖配置">
         <button id="analyze" class="primary action" disabled>运行 AI 分析</button>
         <label class="note-label" for="review-note">人工备注</label>
         <textarea id="review-note" maxlength="2000" placeholder="记录复核依据"></textarea>

@@ -1,4 +1,8 @@
-from alarm_review.runtime import from_environment
+import httpx
+import pytest
+
+from alarm_review.domain import AlarmRecord
+from alarm_review.runtime import RuntimeConfig, create_runtime, from_environment
 from alarm_review.storage import LocalStore
 
 
@@ -40,3 +44,32 @@ def test_runtime_builds_alibaba_analyzer_from_environment(tmp_path, monkeypatch)
 
     assert runtime is not None
     assert runtime.review.analyzer is not None
+
+
+@pytest.mark.anyio
+async def test_runtime_fetches_photo_from_alarm_image_url(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/media/a.jpg":
+            return httpx.Response(200, content=b"\xff\xd8\xffphoto\xff\xd9", headers={"content-type": "image/jpeg"})
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": '{"verdict":"positive","confidence":0.8,"box":null}'
+        }}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        settings = RuntimeConfig(
+            "http://crip.test", "admin", "secret", "fingerprint", "",
+            provider="alibaba", alibaba_key="key", database=tmp_path / "review.sqlite3",
+        )
+        runtime = create_runtime(settings, client=client)
+        runtime.crip.token = "token"
+        runtime.review.store.upsert_alarm(
+            AlarmRecord.from_crip({"data_id": "d1", "alert_type": "烟火", "url": "/media/a.jpg"})
+        )
+
+        result = await runtime.review.analyze("d1")
+
+    assert result["status"] == "completed"
+    assert calls == ["/media/a.jpg", "/compatible-mode/v1/chat/completions"]
