@@ -43,6 +43,13 @@ def scheduler() -> BatchScheduler:
     return _scheduler
 
 
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.stop()
+        _scheduler = None
+
+
 @app.on_event("startup")
 async def start_batch_scheduler():
     scheduler().start()
@@ -50,8 +57,7 @@ async def start_batch_scheduler():
 
 @app.on_event("shutdown")
 async def stop_batch_scheduler():
-    if _scheduler is not None:
-        _scheduler.stop()
+    stop_scheduler()
 
 
 class BatchCreate(BaseModel):
@@ -122,6 +128,7 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     except Exception:
         temporary_path.unlink(missing_ok=True)
         raise
+    stop_scheduler()
     runtime_config = settings
     runtime = create_runtime(settings)
     store = runtime.review.store

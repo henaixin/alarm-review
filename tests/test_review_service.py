@@ -21,7 +21,7 @@ async def test_review_service_analyzes_and_persists(tmp_path):
     result = await service.analyze("d1")
     assert result["status"] == "completed"
     assert service.get_alarm("d1")["analysis"]["result"]["verdict"] == "positive"
-    assert store.get_batch_item_status(batch_id, "d1") == "ai_completed"
+    assert store.get_batch_item_status(batch_id, "d1") == "queued"
 
 
 def test_review_service_missing_alarm(tmp_path):

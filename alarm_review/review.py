@@ -36,15 +36,12 @@ class ReviewService:
         if alarm is None:
             raise KeyError("ALARM_NOT_FOUND")
         job_id = self.store.save_analysis_job(alarm_id, "running")
-        self.store.update_alarm_queue_status(alarm_id, "running")
         try:
             result = await self.analyzer(alarm)
         except Exception as exc:
             self.store.save_analysis_job(alarm_id, "failed", error=str(exc), job_id=job_id)
-            self.store.update_alarm_queue_status(alarm_id, "failed")
             raise
         self.store.save_analysis_job(alarm_id, "completed", result=result, job_id=job_id)
-        self.store.update_alarm_queue_status(alarm_id, "ai_completed")
         return {"job_id": job_id, "status": "completed", "result": result}
 
     @staticmethod

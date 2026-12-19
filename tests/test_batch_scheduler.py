@@ -102,6 +102,7 @@ def test_cancel_requeues_no_running_result(tmp_path):
 
 def test_network_error_is_retryable():
     assert BatchScheduler._retryable(RuntimeError("ALIBABA_HTTP_NETWORK"))
+    assert BatchScheduler._retryable(RuntimeError("CRIP_IMAGE_TRANSPORT_RemoteProtocolError"))
 
 
 def test_closed_batch_rejects_new_items(tmp_path):

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import Awaitable, Callable
 
 from .domain import AlarmRecord
 from .storage import LocalStore
+
+logger = logging.getLogger(__name__)
 
 
 class RetryableAnalysisError(RuntimeError):
@@ -22,11 +25,16 @@ Analyzer = Callable[[AlarmRecord], Awaitable[dict]]
 
 
 def configured_concurrency() -> int:
+    raw_value = os.getenv("ALARM_REVIEW_AI_CONCURRENCY", "3")
     try:
-        value = int(os.getenv("ALARM_REVIEW_AI_CONCURRENCY", "3"))
+        value = int(raw_value)
     except ValueError:
+        logger.warning("Invalid ALARM_REVIEW_AI_CONCURRENCY=%r, using default 3", raw_value)
         value = 3
-    return value if value > 0 else 3
+    if value <= 0:
+        logger.warning("ALARM_REVIEW_AI_CONCURRENCY=%r must be positive, using default 3", raw_value)
+        return 3
+    return value
 
 
 class BatchScheduler:
@@ -115,5 +123,6 @@ class BatchScheduler:
         return any(token in text for token in (
             "timeout", "429", "500", "502", "503", "504", "tempor",
             "network", "connection", "connection refused", "reset by peer",
+            "transport", "remoteprotocolerror",
         ))
 
