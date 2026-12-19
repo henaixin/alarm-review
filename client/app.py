@@ -6,6 +6,7 @@ from typing import Literal
 import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from alarm_review.crip import CripAdapter, CripError
@@ -16,6 +17,8 @@ from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
+STATIC_ROOT = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
 config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
 try:
     runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
