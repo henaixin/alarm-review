@@ -103,6 +103,10 @@ async function analyzeRows(rows) {
     for (const row of rows) {
         const headers = {'X-Review-Provider': provider};
         if (key) headers[keyHeader] = key;
+        if (provider === 'alibaba') {
+            if ($('endpoint').value.trim()) headers['X-Alibaba-Endpoint'] = $('endpoint').value.trim();
+            if ($('model').value.trim()) headers['X-Alibaba-Model'] = $('model').value.trim();
+        }
         row.ai = await api(route(row, 'analyze'), 'POST', undefined, headers);
         renderAI();
         renderList();
@@ -119,6 +123,9 @@ async function review(verdict) {
 
 function keyStatus() {
     $('key-status').textContent = configured || sessionStorage.getItem(provider) ? `${provider} 已配置` : `${provider} 未配置`;
+    const alibaba = provider === 'alibaba';
+    $('endpoint-setting').hidden = !alibaba;
+    $('model-setting').hidden = !alibaba;
 }
 
 function fillSelect(id, values) {
@@ -155,6 +162,8 @@ run(async () => {
     provider = health.provider;
     $('provider').value = provider;
     configured = provider === 'alibaba' ? health.alibaba_configured : health.typesafe_configured;
+    $('endpoint').value = health.alibaba_endpoint || '';
+    $('model').value = health.alibaba_model || '';
     keyStatus();
     $('status').textContent = health.platform_configured ? '平台已配置' : '平台未配置';
     if (!health.platform_configured) return;
