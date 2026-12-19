@@ -90,6 +90,36 @@ async def test_cancelled_running_item_discards_result(tmp_path):
     assert store.latest_analysis(alarm.alarm_id)["status"] == "cancelled"
 
 
+@pytest.mark.anyio
+async def test_cancelling_batch_rejects_new_items(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch("取消中追加")
+    first = AlarmRecord.from_crip({"data_id": "cancel-in-flight-1"})
+    second = AlarmRecord.from_crip({"data_id": "cancel-in-flight-2"})
+    store.add_to_batch(batch_id, [first])
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def analyzer(_alarm):
+        started.set()
+        await release.wait()
+        return {"verdict": "positive"}
+
+    scheduler = BatchScheduler(store, analyzer, concurrency=1)
+    scheduler.start()
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert store.cancel_batch(batch_id)
+    with pytest.raises(ValueError, match="BATCH_CLOSED"):
+        store.add_to_batch(batch_id, [second])
+    release.set()
+    for _ in range(100):
+        if store.get_batch(batch_id)[0].status == "cancelled":
+            break
+        await asyncio.sleep(0.01)
+    scheduler.stop()
+    assert store.get_batch_item_status(batch_id, second.alarm_id) is None
+
+
 def test_cancel_requeues_no_running_result(tmp_path):
     store = LocalStore(tmp_path / "review.sqlite3")
     batch_id = store.create_batch("取消批次")

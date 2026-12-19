@@ -1,4 +1,5 @@
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -21,7 +22,9 @@ ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
 STATIC_ROOT = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
-bootstrap_config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
+bootstrap_config_path = Path(os.getenv(
+    "ALARM_REVIEW_CONFIG", Path(sys.executable).resolve().parent / "config.yaml"
+))
 try:
     runtime_config = RuntimeConfig.from_file(bootstrap_config_path) if bootstrap_config_path.exists() else RuntimeConfig.from_env()
 except (OSError, ValueError, TypeError, KeyError):
@@ -90,7 +93,7 @@ def config_path() -> Path:
     configured = os.getenv("ALARM_REVIEW_CONFIG")
     if configured:
         return Path(configured)
-    return Path.cwd() / "config.yaml"
+    return Path(sys.executable).resolve().parent / "config.yaml"
 
 
 def apply_connection_config(values: ConnectionConfig) -> None:

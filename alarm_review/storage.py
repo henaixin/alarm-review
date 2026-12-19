@@ -174,7 +174,9 @@ class LocalStore:
             ).fetchone()
             if batch is None:
                 raise KeyError(batch_id)
-            if batch["status"] in {"completed", "completed_with_errors", "failed", "cancelled"}:
+            if batch["status"] in {
+                "cancelling", "completed", "completed_with_errors", "failed", "cancelled"
+            }:
                 raise ValueError("BATCH_CLOSED")
             for alarm in alarms:
                 self._upsert_alarm_connection(db, alarm, timestamp)

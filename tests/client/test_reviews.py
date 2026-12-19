@@ -66,6 +66,12 @@ def test_review_can_seed_alarm_and_reject_mismatch(tmp_path, monkeypatch):
         assert mismatch.status_code == 400
 
 
+def test_config_path_defaults_to_executable_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("ALARM_REVIEW_CONFIG", raising=False)
+    monkeypatch.setattr(client_app.sys, "executable", str(tmp_path / "AlarmReview.exe"))
+    assert client_app.config_path() == tmp_path / "config.yaml"
+
+
 def test_analyze_rejects_invalid_provider_override():
     with TestClient(client_app.app) as client:
         response = client.post(
