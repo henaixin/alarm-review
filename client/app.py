@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from alarm_review.crip import CripAdapter, CripError
 from alarm_review.domain import AlarmRecord
-from alarm_review.review import ReviewService
+from alarm_review.query import AlarmQueryService
 from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
 from alarm_review.storage import LocalStore
 
@@ -28,6 +28,7 @@ store = LocalStore(runtime_config.database)
 runtime: Runtime = create_runtime(runtime_config)
 review_service = runtime.review
 crip_adapter: CripAdapter = runtime.crip
+query_service = AlarmQueryService(crip_adapter, store)
 
 
 class BatchCreate(BaseModel):
@@ -61,7 +62,7 @@ def config_path() -> Path:
 
 
 def apply_connection_config(values: ConnectionConfig) -> None:
-    global store, review_service, crip_adapter, runtime
+    global store, review_service, crip_adapter, runtime, runtime_config, query_service
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -72,10 +73,12 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     }
     path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
     settings = RuntimeConfig.from_file(path)
+    runtime_config = settings
     runtime = create_runtime(settings)
     store = runtime.review.store
     review_service = runtime.review
     crip_adapter = runtime.crip
+    query_service = AlarmQueryService(crip_adapter, store)
 
 _SAMPLE_ALARMS = [
     {
@@ -119,6 +122,31 @@ async def save_config(values: ConnectionConfig):
     return {"path": str(config_path()), "configured": True}
 
 
+@app.get("/api/alarms")
+async def alarms(
+    start_date: str | None = Query(default=None), end_date: str | None = Query(default=None),
+    camera_id: str | None = Query(default=None), algorithm_id: str | None = Query(default=None),
+    task_id: str | None = Query(default=None), alert_type: str | None = Query(default=None),
+    degree: int | None = Query(default=None), handle_status: int | None = Query(default=None),
+    archived: int | None = Query(default=None), human_review: str | None = Query(default=None),
+):
+    if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+    query = {"start_date": start_date, "end_date": end_date, "camera": camera_id,
+             "algorithm_id": algorithm_id, "task_id": task_id, "alert_type": alert_type,
+             "degree": degree, "handle_status": handle_status, "archived": archived,
+             "current": 1, "page_size": 50}
+    try:
+        result = await query_service.search({k: v for k, v in query.items() if v is not None})
+    except (CripError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+    if human_review:
+        result["items"] = [row for row in result["items"]
+                           if (store.get_review(row["alarm_id"]) or {}).get("verdict") == human_review]
+        result["total"] = len(result["items"])
+    return result
+
+
 @app.get("/workbench", response_class=HTMLResponse)
 async def workbench():
     return (ROOT / "static" / "workbench.html").read_text(encoding="utf-8")
@@ -132,51 +160,23 @@ async def review_workbench(batch_id: str | None = Query(default=None)):
     batch, alarm_ids = selected
     items = []
     for alarm_id in alarm_ids:
-        result = ReviewService(store).get_alarm(alarm_id)
-        if result is None:
-            continue
-        item = result["alarm"]
-        item["ai"] = result["analysis"]["result"] if result["analysis"] else None
-        item["review"] = store.get_review(alarm_id)
-        items.append(item)
+        result = review_service.get_alarm(alarm_id)
+        if result:
+            item = result["alarm"]
+            item["ai"] = result["analysis"]["result"] if result["analysis"] else None
+            item["review"] = store.get_review(alarm_id)
+            items.append(item)
     return {"batch_id": batch.batch_id, "items": items}
 
 
-@app.get("/api/alarms")
-async def alarms(
-    start_date: str | None = Query(default=None),
-    end_date: str | None = Query(default=None),
-    camera_id: str | None = Query(default=None),
-    algorithm_id: str | None = Query(default=None),
-    task_id: str | None = Query(default=None),
-    alert_type: str | None = Query(default=None),
-    degree: int | None = Query(default=None),
-    handle_status: int | None = Query(default=None),
-    archived: int | None = Query(default=None),
-    human_review: str | None = Query(default=None),
-):
-    rows = _SAMPLE_ALARMS
-    if start_date:
-        rows = [row for row in rows if row["created_at"] >= start_date]
-    if end_date:
-        rows = [row for row in rows if row["created_at"] <= end_date]
-    if camera_id:
-        rows = [row for row in rows if row["camera"]["id"] == camera_id]
-    if algorithm_id:
-        rows = [row for row in rows if row["algorithm"]["id"] == algorithm_id]
-    if task_id:
-        rows = [row for row in rows if row["task"]["id"] == task_id]
-    if alert_type:
-        rows = [row for row in rows if row["alert_type"] == alert_type]
-    if human_review:
-        rows = [row for row in rows if row["local_status"]["human_review"] == human_review]
-    if degree is not None:
-        rows = [row for row in rows if row["platform_status"]["degree"] == degree]
-    if handle_status is not None:
-        rows = [row for row in rows if row["platform_status"]["handle_status"] == handle_status]
-    if archived is not None:
-        rows = [row for row in rows if row["platform_status"]["archived"] == archived]
-    return {"items": rows, "total": len(rows), "page": 1, "page_size": len(rows)}
+@app.get("/api/options")
+async def options():
+    if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+    try:
+        return await query_service.options()
+    except (CripError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"CRIP_OPTIONS_FAILED: {type(exc).__name__}") from None
 
 
 def _alarm_record(payload: dict) -> AlarmRecord:
