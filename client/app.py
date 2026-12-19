@@ -1,0 +1,348 @@
+import os
+import sys
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from alarm_review.crip import CripAdapter, CripError
+from alarm_review.domain import AlarmRecord
+from alarm_review.query import AlarmQueryService
+from alarm_review.review import ReviewService
+from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
+from alarm_review.storage import LocalStore
+
+ROOT = Path(__file__).parent
+app = FastAPI(title="CRIP 告警复核客户端")
+STATIC_ROOT = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
+config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
+try:
+    runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
+except (OSError, ValueError, TypeError, KeyError):
+    runtime_config = RuntimeConfig.from_env()
+store = LocalStore(runtime_config.database)
+runtime: Runtime = create_runtime(runtime_config)
+review_service = runtime.review
+crip_adapter: CripAdapter = runtime.crip
+query_service = AlarmQueryService(crip_adapter, store)
+
+
+class BatchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class BatchItems(BaseModel):
+    alarms: list[dict] = Field(min_length=1, max_length=500)
+
+
+class ReviewRequest(BaseModel):
+    verdict: Literal["positive", "negative", "uncertain"]
+    note: str = Field(default="", max_length=2000)
+    source: str = Field(default="client", min_length=1, max_length=80)
+    alarm: dict | None = None
+
+
+class ConnectionConfig(BaseModel):
+    base_url: str = Field(min_length=1, max_length=500)
+    username: str = Field(default="admin", max_length=200)
+    password: str = Field(default="", max_length=500)
+    typesafe_key: str = Field(default="", max_length=1000)
+    provider: Literal["typesafe", "alibaba"] | None = None
+    alibaba_key: str = Field(default="", max_length=1000)
+    alibaba_endpoint: str = Field(default="", max_length=1000)
+    alibaba_model: str = Field(default="", max_length=200)
+
+
+def config_path() -> Path:
+    configured = os.getenv("ALARM_REVIEW_CONFIG")
+    if configured:
+        return Path(configured)
+    executable_dir = Path(sys.executable).resolve().parent
+    return executable_dir / "config.yaml"
+
+
+def apply_connection_config(values: ConnectionConfig) -> None:
+    global store, review_service, crip_adapter, runtime, runtime_config, query_service
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    payload = payload or {}
+    payload["platform"] = {
+        **(payload.get("platform") or {}),
+        "base_url": values.base_url,
+        "username": values.username,
+        "password": values.password,
+    }
+    payload["ai"] = {**(payload.get("ai") or {}), "api_key": values.typesafe_key}
+    if values.provider is not None:
+        payload["ai"]["provider"] = values.provider
+    if values.alibaba_key or values.alibaba_endpoint or values.alibaba_model:
+        alibaba = {**(payload["ai"].get("alibaba") or {})}
+        if values.alibaba_key:
+            alibaba["key"] = values.alibaba_key
+        if values.alibaba_endpoint:
+            alibaba["endpoint"] = values.alibaba_endpoint
+        if values.alibaba_model:
+            alibaba["model"] = values.alibaba_model
+        payload["ai"]["alibaba"] = alibaba
+    payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}
+    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    settings = RuntimeConfig.from_file(path)
+    runtime_config = settings
+    runtime = create_runtime(settings)
+    store = runtime.review.store
+    review_service = runtime.review
+    crip_adapter = runtime.crip
+    query_service = AlarmQueryService(crip_adapter, store)
+
+_SAMPLE_ALARMS = [
+    {
+        "alarm_id": "demo-1001",
+        "created_at": "2026-12-18 09:30:00",
+        "camera": {"id": "cam-1", "name": "展厅右"},
+        "algorithm": {"id": "alg-1", "name": "人员入侵识别"},
+        "task": {"id": "task-1", "name": "默认任务"},
+        "alert_type": "人员入侵识别",
+        "image_available": True,
+        "platform_status": {"degree": 3, "handle_status": 0, "archived": 0},
+        "local_status": {"ai": "not_analyzed", "human_review": "pending"},
+    },
+    {
+        "alarm_id": "demo-1002",
+        "created_at": "2026-12-18 09:28:00",
+        "camera": {"id": "cam-2", "name": "仓库入口"},
+        "algorithm": {"id": "alg-2", "name": "烟火识别"},
+        "task": {"id": "task-1", "name": "默认任务"},
+        "alert_type": "烟火识别",
+        "image_available": True,
+        "platform_status": {"degree": 1, "handle_status": 1, "archived": 0},
+        "local_status": {"ai": "completed", "human_review": "pending"},
+    },
+]
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/config")
+async def get_config():
+    return {
+        "path": str(config_path()),
+        "configured": runtime is not None,
+        "provider": runtime_config.provider,
+    }
+
+
+@app.post("/api/config")
+async def save_config(values: ConnectionConfig):
+    apply_connection_config(values)
+    return {"path": str(config_path()), "configured": True}
+
+
+@app.get("/api/alarms")
+async def alarms(
+    start_date: str | None = Query(default=None), end_date: str | None = Query(default=None),
+    camera_id: str | None = Query(default=None), algorithm_id: str | None = Query(default=None),
+    task_id: str | None = Query(default=None), alert_type: str | None = Query(default=None),
+    degree: int | None = Query(default=None), handle_status: int | None = Query(default=None),
+    archived: int | None = Query(default=None), human_review: str | None = Query(default=None),
+    current: int = Query(default=1, ge=1), page_size: int = Query(default=50, ge=1, le=200),
+):
+    if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+        rows = _SAMPLE_ALARMS
+        if algorithm_id:
+            rows = [row for row in rows if row["algorithm"]["id"] == algorithm_id]
+        if degree is not None:
+            rows = [row for row in rows if row["platform_status"]["degree"] == degree]
+        if archived is not None:
+            rows = [row for row in rows if row["platform_status"]["archived"] == archived]
+        start = (current - 1) * page_size
+        return {"items": rows[start:start + page_size], "total": len(rows),
+                "page": current, "page_size": page_size,
+                "has_next": start + page_size < len(rows)}
+    query = {"start_date": start_date, "end_date": end_date, "camera": camera_id,
+             "algorithm_id": algorithm_id, "task_id": task_id, "alert_type": alert_type,
+             "degree": degree, "handle_status": handle_status, "archived": archived,
+             "current": current, "page_size": page_size}
+    try:
+        result = await query_service.search({k: v for k, v in query.items() if v is not None})
+    except (CripError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+    if human_review:
+        result["items"] = [row for row in result["items"]
+                           if row["local_status"]["human_review"] == human_review]
+        result["total"] = len(result["items"])
+    result["has_next"] = current * page_size < result["total"]
+    return result
+
+
+@app.get("/workbench", response_class=HTMLResponse)
+async def workbench():
+    return (ROOT / "static" / "workbench.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/review-workbench")
+async def review_workbench(batch_id: str | None = Query(default=None)):
+    selected = store.get_batch(batch_id) if batch_id else store.latest_batch()
+    if selected is None:
+        return {"batch_id": None, "items": []}
+    batch, alarm_ids = selected
+    items = []
+    for alarm_id in alarm_ids:
+        result = ReviewService(store).get_alarm(alarm_id)
+        if result:
+            item = result["alarm"]
+            analysis = result["analysis"]
+            item["ai"] = analysis["result"] if analysis else None
+            item["ai_status"] = analysis["status"] if analysis else "queued"
+            item["ai_error"] = analysis["error"] if analysis else None
+            item["review"] = store.get_review(alarm_id)
+            item["queue_status"] = store.get_batch_item_status(batch.batch_id, alarm_id) or "queued"
+            items.append(item)
+    return {"batch_id": batch.batch_id, "batch_status": batch.status, "items": items}
+
+
+@app.get("/api/options")
+async def options():
+    if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+        return {"cameras": [{"id": "cam-1", "name": "展厅右"}, {"id": "cam-2", "name": "仓库入口"}],
+                "algorithms": [{"id": "alg-1", "name": "人员入侵识别"}, {"id": "alg-2", "name": "烟火识别"}],
+                "tasks": [{"id": "task-1", "name": "默认任务"}]}
+    try:
+        return await query_service.options()
+    except (CripError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"CRIP_OPTIONS_FAILED: {type(exc).__name__}") from None
+
+
+def _alarm_record(payload: dict) -> AlarmRecord:
+    """Convert the stable client schema or a CRIP row into the domain model."""
+    camera = payload.get("camera") or {}
+    algorithm = payload.get("algorithm") or {}
+    task = payload.get("task") or {}
+    row = {
+        **payload,
+        "id": payload.get("platform_id") or payload.get("id"),
+        "data_id": payload.get("data_id") or payload.get("alarm_id"),
+        "camera_uuid": camera.get("id") or payload.get("camera_id"),
+        "camera_name": camera.get("name") or payload.get("camera_name"),
+        "algorithm_id": algorithm.get("id") or payload.get("algorithm_id"),
+        "algorithm_name": algorithm.get("name") or payload.get("algorithm_name"),
+        "analysis_job_id": task.get("id") or payload.get("task_id"),
+        "analysis_job_name": task.get("name") or payload.get("task_name"),
+        "url": payload.get("image_url") or payload.get("url"),
+    }
+    return AlarmRecord.from_crip(row)
+
+
+@app.post("/api/batches", status_code=201)
+async def create_batch(request: BatchCreate):
+    batch_id = store.create_batch(request.name)
+    batch = store.get_batch(batch_id)
+    return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
+
+
+@app.post("/api/batches/{batch_id}/items")
+async def add_batch_items(batch_id: str, request: BatchItems):
+    if store.get_batch(batch_id) is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    records = [_alarm_record(item) for item in request.alarms]
+    count = store.add_to_batch(batch_id, records)
+    batch = store.get_batch(batch_id)
+    return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}
+
+
+@app.get("/api/batches/{batch_id}")
+async def get_batch(batch_id: str):
+    result = store.get_batch(batch_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    batch, item_ids = result
+    return {
+        "batch_id": batch.batch_id,
+        "name": batch.name,
+        "status": batch.status,
+        "created_at": batch.created_at,
+        "updated_at": batch.updated_at,
+        "item_count": batch.item_count,
+        "alarm_ids": item_ids,
+    }
+
+
+@app.get("/api/alarms/{alarm_id}")
+async def get_alarm(alarm_id: str):
+    result = review_service.get_alarm(alarm_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND")
+    return result
+
+
+@app.post("/api/alarms/{alarm_id}/analyze")
+async def analyze_alarm(alarm_id: str, request: Request):
+    provider_header = request.headers.get("X-Review-Provider")
+    if provider_header == "":
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    provider = provider_header or runtime_config.provider
+    if provider is not None and provider not in {"typesafe", "alibaba"}:
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    key_header = request.headers.get("X-Alibaba-Key" if provider == "alibaba" else "X-TypeSafe-Key")
+    key = key_header or None
+    endpoint = request.headers.get("X-Alibaba-Endpoint") if provider == "alibaba" else None
+    model = request.headers.get("X-Alibaba-Model") if provider == "alibaba" else None
+    try:
+        service = review_service
+        if any(value is not None for value in (request.headers.get("X-Review-Provider"), key_header, endpoint, model)):
+            settings = runtime_config.with_overrides(provider=provider, key=key,
+                                                      endpoint=endpoint, model=model)
+            service = create_runtime(settings, client=runtime.client).review
+        active_key = key or (runtime_config.alibaba_key if provider == "alibaba" else runtime_config.typesafe_key)
+        if not active_key:
+            if provider == "alibaba":
+                raise HTTPException(status_code=400, detail="ALIBABA_KEY_REQUIRED")
+            raise HTTPException(status_code=400, detail="TYPESAFE_KEY_REQUIRED")
+        return await service.analyze(alarm_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="INVALID_ALIBABA_CONFIG") from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@app.get("/api/alarms/{alarm_id}/image")
+async def alarm_image(alarm_id: str):
+    alarm = store.get_alarm(alarm_id)
+    if alarm is None or not alarm.image_url:
+        raise HTTPException(status_code=404, detail="IMAGE_NOT_FOUND")
+    if crip_adapter is None:
+        raise HTTPException(status_code=503, detail="CRIP_NOT_CONFIGURED")
+    try:
+        from fastapi.responses import Response
+        return Response(await crip_adapter.image(alarm.image_url), media_type="image/jpeg")
+    except CripError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@app.get("/api/alarms/{alarm_id}/review")
+async def get_review(alarm_id: str):
+    review = store.get_review(alarm_id)
+    return review or {"alarm_id": alarm_id, "verdict": None, "note": "", "source": None}
+
+
+@app.post("/api/alarms/{alarm_id}/review")
+async def save_review(alarm_id: str, request: ReviewRequest):
+    if request.alarm is not None:
+        record = _alarm_record(request.alarm)
+        if record.alarm_id != alarm_id:
+            raise HTTPException(status_code=400, detail="ALARM_ID_MISMATCH")
+        store.upsert_alarm(record)
+    try:
+        return store.save_review(alarm_id, request.verdict, request.note, request.source)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
