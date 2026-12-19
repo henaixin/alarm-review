@@ -42,8 +42,9 @@ class AlarmQueryService:
     def _option(item: OptionItem) -> dict[str, str]:
         return {"id": item.id, "name": item.name}
 
-    @staticmethod
-    def _public_alarm(alarm: AlarmRecord) -> dict[str, Any]:
+    def _public_alarm(self, alarm: AlarmRecord) -> dict[str, Any]:
+        analysis = self.store.latest_analysis(alarm.alarm_id)
+        human_review = self.store.get_review(alarm.alarm_id)
         return {
             "alarm_id": alarm.alarm_id,
             "created_at": alarm.created_at,
@@ -57,5 +58,8 @@ class AlarmQueryService:
                 "handle_status": alarm.handle_status,
                 "archived": alarm.archived,
             },
-            "local_status": {"ai": "not_analyzed", "human_review": "pending"},
+            "local_status": {
+                "ai": analysis["status"] if analysis else "queued",
+                "human_review": "completed" if human_review else "pending",
+            },
         }

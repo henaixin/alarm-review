@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+import client.app as client_app
+from alarm_review.runtime import RuntimeConfig
 from client.app import app
 
 
@@ -20,6 +22,11 @@ def test_static_assets_are_served():
         assert client.get("/static/client.js").status_code == 200
 
 
+def test_query_renderer_does_not_interpolate_alarm_fields_as_html():
+    source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in source
+
+
 def test_workbench_page_has_review_controls():
     with TestClient(app) as client:
         response = client.get("/workbench")
@@ -36,6 +43,18 @@ def test_config_exposes_provider():
         response = client.get("/api/config")
     assert response.status_code == 200
     assert response.json()["provider"] in {"typesafe", "alibaba"}
+
+
+def test_config_reports_unconfigured_runtime(monkeypatch):
+    monkeypatch.setattr(
+        client_app,
+        "runtime_config",
+        RuntimeConfig("", "admin", "", "", ""),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["configured"] is False
 
 
 def test_alarm_query_filters_stable_schema():
@@ -57,3 +76,23 @@ def test_alarm_query_supports_platform_and_date_filters():
         )
     assert response.status_code == 200
     assert [row["alarm_id"] for row in response.json()["items"]] == ["demo-1001"]
+
+
+def test_alarm_query_supports_page_parameters():
+    with TestClient(app) as client:
+        response = client.get("/api/alarms", params={"current": 2, "page_size": 1})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["page"] == 2
+    assert data["page_size"] == 1
+    assert data["total"] == 2
+    assert [row["alarm_id"] for row in data["items"]] == ["demo-1002"]
+    assert data["has_next"] is False
+
+
+def test_query_page_exposes_detail_and_provider_configuration_fields():
+    with TestClient(app) as client:
+        page = client.get("/").text
+    assert 'id="detail-dialog"' in page
+    assert 'id="config-provider"' in page
+    assert 'id="config-alibaba-key"' in page

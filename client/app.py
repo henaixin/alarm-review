@@ -1,5 +1,5 @@
 import os
-import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from alarm_review.crip import CripAdapter, CripError
+from alarm_review.batch_scheduler import BatchScheduler
 from alarm_review.domain import AlarmRecord
 from alarm_review.query import AlarmQueryService
 from alarm_review.review import ReviewService
@@ -20,16 +21,43 @@ ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
 STATIC_ROOT = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
-config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
+bootstrap_config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
 try:
-    runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
-except OSError:
+    runtime_config = RuntimeConfig.from_file(bootstrap_config_path) if bootstrap_config_path.exists() else RuntimeConfig.from_env()
+except (OSError, ValueError, TypeError, KeyError):
     runtime_config = RuntimeConfig.from_env()
 store = LocalStore(runtime_config.database)
 runtime: Runtime = create_runtime(runtime_config)
 review_service = runtime.review
 crip_adapter: CripAdapter = runtime.crip
 query_service = AlarmQueryService(crip_adapter, store)
+_scheduler: BatchScheduler | None = None
+
+
+def scheduler() -> BatchScheduler:
+    global _scheduler
+    if _scheduler is None or _scheduler.store is not store:
+        if _scheduler is not None:
+            _scheduler.stop()
+        _scheduler = BatchScheduler(store, review_service.analyzer)
+    return _scheduler
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.stop()
+        _scheduler = None
+
+
+@app.on_event("startup")
+async def start_batch_scheduler():
+    scheduler().start()
+
+
+@app.on_event("shutdown")
+async def stop_batch_scheduler():
+    stop_scheduler()
 
 
 class BatchCreate(BaseModel):
@@ -62,8 +90,7 @@ def config_path() -> Path:
     configured = os.getenv("ALARM_REVIEW_CONFIG")
     if configured:
         return Path(configured)
-    executable_dir = Path(sys.executable).resolve().parent
-    return executable_dir / "config.yaml"
+    return Path.cwd() / "config.yaml"
 
 
 def apply_connection_config(values: ConnectionConfig) -> None:
@@ -72,33 +99,43 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     payload = payload or {}
-    payload["platform"] = {
-        **(payload.get("platform") or {}),
-        "base_url": values.base_url,
-        "username": values.username,
-        "password": values.password,
-    }
-    payload["ai"] = {**(payload.get("ai") or {}), "api_key": values.typesafe_key}
+    platform = {**(payload.get("platform") or {}), "base_url": values.base_url,
+                "username": values.username}
+    if values.password:
+        platform["password"] = values.password
+    payload["platform"] = platform
+    ai = {**(payload.get("ai") or {})}
+    if values.typesafe_key:
+        ai["api_key"] = values.typesafe_key
     if values.provider is not None:
-        payload["ai"]["provider"] = values.provider
+        ai["provider"] = values.provider
     if values.alibaba_key or values.alibaba_endpoint or values.alibaba_model:
-        alibaba = {**(payload["ai"].get("alibaba") or {})}
+        alibaba = {**(ai.get("alibaba") or {})}
         if values.alibaba_key:
             alibaba["key"] = values.alibaba_key
         if values.alibaba_endpoint:
             alibaba["endpoint"] = values.alibaba_endpoint
         if values.alibaba_model:
             alibaba["model"] = values.alibaba_model
-        payload["ai"]["alibaba"] = alibaba
+        ai["alibaba"] = alibaba
+    payload["ai"] = ai
     payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    settings = RuntimeConfig.from_file(path)
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    temporary_path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    try:
+        settings = RuntimeConfig.from_file(temporary_path)
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    stop_scheduler()
     runtime_config = settings
     runtime = create_runtime(settings)
     store = runtime.review.store
     review_service = runtime.review
     crip_adapter = runtime.crip
     query_service = AlarmQueryService(crip_adapter, store)
+    scheduler().start()
 
 _SAMPLE_ALARMS = [
     {
@@ -133,16 +170,23 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
+    active_key = runtime_config.alibaba_key if runtime_config.provider == "alibaba" else runtime_config.typesafe_key
     return {
         "path": str(config_path()),
-        "configured": runtime is not None,
+        "configured": bool(runtime_config.base and runtime_config.username and
+                            runtime_config.password and active_key),
         "provider": runtime_config.provider,
+        "alibaba_endpoint": runtime_config.alibaba_endpoint,
+        "alibaba_model": runtime_config.alibaba_model,
     }
 
 
 @app.post("/api/config")
 async def save_config(values: ConnectionConfig):
-    apply_connection_config(values)
+    try:
+        apply_connection_config(values)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"path": str(config_path()), "configured": True}
 
 
@@ -153,6 +197,7 @@ async def alarms(
     task_id: str | None = Query(default=None), alert_type: str | None = Query(default=None),
     degree: int | None = Query(default=None), handle_status: int | None = Query(default=None),
     archived: int | None = Query(default=None), human_review: str | None = Query(default=None),
+    current: int = Query(default=1, ge=1), page_size: int = Query(default=50, ge=1, le=200),
 ):
     if not runtime_config.base or not runtime_config.username or not runtime_config.password:
         rows = _SAMPLE_ALARMS
@@ -162,19 +207,39 @@ async def alarms(
             rows = [row for row in rows if row["platform_status"]["degree"] == degree]
         if archived is not None:
             rows = [row for row in rows if row["platform_status"]["archived"] == archived]
-        return {"items": rows, "total": len(rows), "page": 1, "page_size": len(rows)}
+        if human_review:
+            rows = [row for row in rows if row["local_status"]["human_review"] == human_review]
+        start = (current - 1) * page_size
+        return {"items": rows[start:start + page_size], "total": len(rows),
+                "page": current, "page_size": page_size,
+                "has_next": start + page_size < len(rows)}
     query = {"start_date": start_date, "end_date": end_date, "camera": camera_id,
              "algorithm_id": algorithm_id, "task_id": task_id, "alert_type": alert_type,
              "degree": degree, "handle_status": handle_status, "archived": archived,
-             "current": 1, "page_size": 50}
+             "current": current, "page_size": page_size}
     try:
-        result = await query_service.search({k: v for k, v in query.items() if v is not None})
+        if human_review:
+            query["current"] = 1
+            query["page_size"] = 200
+            first_page = await query_service.search({k: v for k, v in query.items() if v is not None})
+            all_items = list(first_page["items"])
+            total_platform = first_page["total"]
+            next_page = 2
+            while len(all_items) < total_platform:
+                page = await query_service.search({**{k: v for k, v in query.items() if v is not None},
+                                                   "current": next_page})
+                all_items.extend(page["items"])
+                next_page += 1
+            matching = [row for row in all_items if row["local_status"]["human_review"] == human_review]
+            start = (current - 1) * page_size
+            result = {"items": matching[start:start + page_size], "total": len(matching),
+                      "page": current, "page_size": page_size,
+                      "has_next": start + page_size < len(matching)}
+        else:
+            result = await query_service.search({k: v for k, v in query.items() if v is not None})
     except (CripError, OSError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
-    if human_review:
-        result["items"] = [row for row in result["items"]
-                           if (store.get_review(row["alarm_id"]) or {}).get("verdict") == human_review]
-        result["total"] = len(result["items"])
+    result["has_next"] = current * page_size < result["total"]
     return result
 
 
@@ -184,20 +249,40 @@ async def workbench():
 
 
 @app.get("/api/review-workbench")
-async def review_workbench(batch_id: str | None = Query(default=None)):
+async def review_workbench(batch_id: str | None = Query(default=None), alarm_id: str | None = Query(default=None)):
     selected = store.get_batch(batch_id) if batch_id else store.latest_batch()
+    if alarm_id and not batch_id:
+        owner_batch_id = store.batch_for_alarm(alarm_id)
+        if owner_batch_id:
+            selected = store.get_batch(owner_batch_id)
+    if alarm_id and (selected is None or alarm_id not in selected[1]):
+        alarm_result = ReviewService(store).get_alarm(alarm_id)
+        if alarm_result is None:
+            return {"batch_id": None, "items": []}
+        item = alarm_result["alarm"]
+        analysis = alarm_result["analysis"]
+        item["ai"] = analysis["result"] if analysis else None
+        item["ai_status"] = analysis["status"] if analysis else "queued"
+        item["ai_error"] = analysis["error"] if analysis else None
+        item["review"] = store.get_review(alarm_id)
+        item["queue_status"] = "not_queued"
+        return {"batch_id": None, "batch_status": None, "items": [item]}
     if selected is None:
         return {"batch_id": None, "items": []}
     batch, alarm_ids = selected
     items = []
-    for alarm_id in alarm_ids:
-        result = ReviewService(store).get_alarm(alarm_id)
+    for item_alarm_id in alarm_ids:
+        result = ReviewService(store).get_alarm(item_alarm_id)
         if result:
             item = result["alarm"]
-            item["ai"] = result["analysis"]["result"] if result["analysis"] else None
-            item["review"] = store.get_review(alarm_id)
+            analysis = result["analysis"]
+            item["ai"] = analysis["result"] if analysis else None
+            item["ai_status"] = analysis["status"] if analysis else "queued"
+            item["ai_error"] = analysis["error"] if analysis else None
+            item["review"] = store.get_review(item_alarm_id)
+            item["queue_status"] = store.get_batch_item_status(batch.batch_id, item_alarm_id) or "queued"
             items.append(item)
-    return {"batch_id": batch.batch_id, "items": items}
+    return {"batch_id": batch.batch_id, "batch_status": batch.status, "items": items}
 
 
 @app.get("/api/options")
@@ -214,9 +299,13 @@ async def options():
 
 def _alarm_record(payload: dict) -> AlarmRecord:
     """Convert the stable client schema or a CRIP row into the domain model."""
-    camera = payload.get("camera") or {}
-    algorithm = payload.get("algorithm") or {}
-    task = payload.get("task") or {}
+    nested = {field_name: payload.get(field_name) for field_name in ("camera", "algorithm", "task")}
+    for field_name, value in nested.items():
+        if value is not None and not isinstance(value, dict):
+            raise ValueError(f"{field_name} must be an object")
+    camera = nested["camera"] or {}
+    algorithm = nested["algorithm"] or {}
+    task = nested["task"] or {}
     row = {
         **payload,
         "id": payload.get("platform_id") or payload.get("id"),
@@ -234,6 +323,8 @@ def _alarm_record(payload: dict) -> AlarmRecord:
 
 @app.post("/api/batches", status_code=201)
 async def create_batch(request: BatchCreate):
+    if not request.name.strip():
+        raise HTTPException(status_code=422, detail="BATCH_NAME_REQUIRED")
     batch_id = store.create_batch(request.name)
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
@@ -243,10 +334,56 @@ async def create_batch(request: BatchCreate):
 async def add_batch_items(batch_id: str, request: BatchItems):
     if store.get_batch(batch_id) is None:
         raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
-    records = [_alarm_record(item) for item in request.alarms]
-    count = store.add_to_batch(batch_id, records)
+    try:
+        records = []
+        for item in request.alarms:
+            record = _alarm_record(item)
+            existing = store.get_alarm(record.alarm_id)
+            if existing and not record.image_url and existing.image_url:
+                merged_raw = {**existing.raw,
+                              **{key: value for key, value in record.raw.items()
+                                 if value not in (None, "")}}
+                record = replace(record, image_url=existing.image_url,
+                                 raw=merged_raw)
+            records.append(record)
+    except (TypeError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    try:
+        count = store.add_to_batch(batch_id, records)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    await scheduler().enqueue()
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}
+
+
+@app.post("/api/batches/{batch_id}/analyze")
+async def analyze_batch(batch_id: str):
+    if store.get_batch(batch_id) is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    await scheduler().enqueue()
+    return {"batch_id": batch_id, "status": store.get_batch(batch_id)[0].status}
+
+
+@app.post("/api/batches/{batch_id}/cancel")
+async def cancel_batch(batch_id: str):
+    if store.get_batch(batch_id) is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    store.cancel_batch(batch_id)
+    await scheduler().enqueue()
+    return {"batch_id": batch_id, "status": store.get_batch(batch_id)[0].status}
+
+
+@app.post("/api/batches/{batch_id}/retry")
+async def retry_batch(batch_id: str):
+    if store.get_batch(batch_id) is None:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
+    count = store.retry_failed_items(batch_id)
+    await scheduler().enqueue()
+    return {"batch_id": batch_id, "status": store.get_batch(batch_id)[0].status,
+            "requeued": count}
 
 
 @app.get("/api/batches/{batch_id}")
@@ -263,6 +400,7 @@ async def get_batch(batch_id: str):
         "updated_at": batch.updated_at,
         "item_count": batch.item_count,
         "alarm_ids": item_ids,
+        "items": store.get_batch_items(batch_id),
     }
 
 
@@ -334,6 +472,7 @@ async def save_review(alarm_id: str, request: ReviewRequest):
             raise HTTPException(status_code=400, detail="ALARM_ID_MISMATCH")
         store.upsert_alarm(record)
     try:
-        return store.save_review(alarm_id, request.verdict, request.note, request.source)
+        result = store.save_review(alarm_id, request.verdict, request.note, request.source)
+        return result
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None

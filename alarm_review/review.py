@@ -20,7 +20,14 @@ class ReviewService:
         alarm = self.store.get_alarm(alarm_id)
         if alarm is None:
             return None
-        return {"alarm": self._alarm(alarm), "analysis": self.store.latest_analysis(alarm_id)}
+        analysis = self.store.latest_analysis(alarm_id)
+        review = self.store.get_review(alarm_id)
+        result = self._alarm(alarm)
+        result["local_status"] = {
+            "ai": analysis["status"] if analysis else "queued",
+            "human_review": "completed" if review else "pending",
+        }
+        return {"alarm": result, "analysis": analysis}
 
     async def analyze(self, alarm_id: str) -> dict[str, Any]:
         if self.analyzer is None:
@@ -49,5 +56,5 @@ class ReviewService:
             "image_available": bool(alarm.image_url),
             "platform_status": {"degree": alarm.degree, "handle_status": alarm.handle_status,
                                 "archived": alarm.archived},
-            "local_status": {"ai": "not_analyzed", "human_review": "pending"},
+            "local_status": {"ai": "queued", "human_review": "pending"},
         }
