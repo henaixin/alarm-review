@@ -81,8 +81,14 @@ class Config:
         if self.provider not in {"typesafe", "alibaba"}:
             raise ValueError("Invalid review provider. Expected 'typesafe' or 'alibaba'")
         if self.provider == "alibaba":
-            parsed = urlparse(self.alibaba_endpoint)
+            try:
+                parsed = urlparse(self.alibaba_endpoint)
+                port = parsed.port
+            except ValueError:
+                raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL") from None
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
+            if port is not None and not 1 <= port <= 65535:
                 raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
             if not self.alibaba_model.strip():
                 raise ValueError("Invalid Alibaba model. It must not be empty")

@@ -103,7 +103,10 @@ Live smoke（只读；口令取自 `/tmp/crip_test.env` 第一行 `CRIP_PASSWORD
 ## 脚本用法（ai_review.py）
 
 不启动 Web，直接命令行复核：拉取报警 → 取图 → TypeSafe 判定正报/误报与 Box → 可选写回平台状态。
-需要环境变量 `CRIP_PASSWORD`、`TYPESAFE_API_KEY`（无 Key 时仍拉取并打印 `TYPESAFE_KEY_REQUIRED`，且拒绝 `--apply`）。
+需要环境变量 `CRIP_PASSWORD`。CLI 会读取 `REVIEW_PROVIDER`，默认使用 TypeSafe 并读取
+`TYPESAFE_API_KEY`，设置 `REVIEW_PROVIDER=alibaba` 后读取 `ALIBABA_API_KEY`，也可用
+`ALIBABA_ENDPOINT` 和 `ALIBABA_MODEL` 覆盖 DashScope 兼容接口配置。缺少对应 Key 时仍拉取并打印
+`<PROVIDER>_KEY_REQUIRED`，且拒绝 `--apply`。
 
 ```bash
 /home/corerain/env/DevForge/products/coglink-py/.venv/bin/python ai_review.py --list-algorithms          # 列出平台算法

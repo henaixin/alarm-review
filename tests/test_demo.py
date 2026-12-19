@@ -218,6 +218,11 @@ def test_missing_key(web):
             "X-Alibaba-Key": "mock-key",
             "X-Alibaba-Model": "   ",
         },
+        {
+            "X-Review-Provider": "alibaba",
+            "X-Alibaba-Key": "mock-key",
+            "X-Alibaba-Endpoint": "https://example.test:abc/v1/chat/completions",
+        },
     ],
 )
 def test_alibaba_header_overrides_are_validated(web, headers):

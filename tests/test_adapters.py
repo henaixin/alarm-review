@@ -55,7 +55,12 @@ def test_config_rejects_unknown_provider():
 
 @pytest.mark.parametrize(
     ("endpoint", "model"),
-    [("", "qwen-vl-max"), ("https://example.test/v1/chat/completions", "")],
+    [
+        ("", "qwen-vl-max"),
+        ("https://example.test/v1/chat/completions", ""),
+        ("https://example.test:abc/v1/chat/completions", "qwen-vl-max"),
+        ("https://example.test:70000/v1/chat/completions", "qwen-vl-max"),
+    ],
 )
 def test_alibaba_config_rejects_empty_endpoint_or_model(endpoint, model):
     with pytest.raises(ValueError, match="Invalid Alibaba"):
