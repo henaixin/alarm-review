@@ -204,6 +204,14 @@ class LocalStore:
             ).fetchone()
         return str(row["status"]) if row else None
 
+    def batch_for_alarm(self, alarm_id: str) -> str | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT batch_id FROM review_items WHERE alarm_id=? ORDER BY updated_at DESC LIMIT 1",
+                (str(alarm_id),),
+            ).fetchone()
+        return str(row["batch_id"]) if row else None
+
     def update_alarm_queue_status(self, alarm_id: str, status: str) -> None:
         timestamp = _now()
         with closing(self.connect()) as db, db:

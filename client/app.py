@@ -139,9 +139,11 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
+    active_key = runtime_config.alibaba_key if runtime_config.provider == "alibaba" else runtime_config.typesafe_key
     return {
         "path": str(config_path()),
-        "configured": runtime is not None,
+        "configured": bool(runtime_config.base and runtime_config.username and
+                            runtime_config.password and active_key),
         "provider": runtime_config.provider,
     }
 
@@ -216,6 +218,10 @@ async def workbench():
 @app.get("/api/review-workbench")
 async def review_workbench(batch_id: str | None = Query(default=None), alarm_id: str | None = Query(default=None)):
     selected = store.get_batch(batch_id) if batch_id else store.latest_batch()
+    if alarm_id and not batch_id:
+        owner_batch_id = store.batch_for_alarm(alarm_id)
+        if owner_batch_id:
+            selected = store.get_batch(owner_batch_id)
     if alarm_id and (selected is None or alarm_id not in selected[1]):
         alarm_result = ReviewService(store).get_alarm(alarm_id)
         if alarm_result is None:
@@ -260,9 +266,13 @@ async def options():
 
 def _alarm_record(payload: dict) -> AlarmRecord:
     """Convert the stable client schema or a CRIP row into the domain model."""
-    camera = payload.get("camera") or {}
-    algorithm = payload.get("algorithm") or {}
-    task = payload.get("task") or {}
+    nested = {field_name: payload.get(field_name) for field_name in ("camera", "algorithm", "task")}
+    for field_name, value in nested.items():
+        if value is not None and not isinstance(value, dict):
+            raise ValueError(f"{field_name} must be an object")
+    camera = nested["camera"] or {}
+    algorithm = nested["algorithm"] or {}
+    task = nested["task"] or {}
     row = {
         **payload,
         "id": payload.get("platform_id") or payload.get("id"),

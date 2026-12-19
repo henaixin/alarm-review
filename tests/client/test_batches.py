@@ -38,3 +38,15 @@ def test_batch_validation_returns_client_errors(tmp_path, monkeypatch):
             f"/api/batches/{batch_id}/items", json={"alarms": [{"alert_type": "无标识"}]}
         )
     assert missing_id.status_code == 422
+
+
+def test_batch_rejects_malformed_nested_alarm_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    with TestClient(client_app.app) as client:
+        batch_id = client.post("/api/batches", json={"name": "有效批次"}).json()["batch_id"]
+        for field, value in (("camera", "bad"), ("algorithm", [1]), ("task", 42)):
+            response = client.post(
+                f"/api/batches/{batch_id}/items",
+                json={"alarms": [{"alarm_id": field, field: value}]},
+            )
+            assert response.status_code == 422

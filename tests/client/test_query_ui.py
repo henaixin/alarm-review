@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+import client.app as client_app
+from alarm_review.runtime import RuntimeConfig
 from client.app import app
 
 
@@ -36,6 +38,18 @@ def test_config_exposes_provider():
         response = client.get("/api/config")
     assert response.status_code == 200
     assert response.json()["provider"] in {"typesafe", "alibaba"}
+
+
+def test_config_reports_unconfigured_runtime(monkeypatch):
+    monkeypatch.setattr(
+        client_app,
+        "runtime_config",
+        RuntimeConfig("", "admin", "", "", ""),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["configured"] is False
 
 
 def test_alarm_query_filters_stable_schema():
