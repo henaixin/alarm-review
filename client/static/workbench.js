@@ -51,6 +51,8 @@ async function load() {
     if (configResponse.ok) {
       const config = await configResponse.json();
       if (config.provider === 'typesafe' || config.provider === 'alibaba') $('review-provider').value = config.provider;
+      $('review-endpoint').value = config.alibaba_endpoint || '';
+      $('review-model').value = config.alibaba_model || '';
     }
     const params = new URLSearchParams(window.location.search);
     const response = await fetch('/api/review-workbench?' + params);

@@ -169,6 +169,13 @@ class LocalStore:
     def add_to_batch(self, batch_id: str, alarms: list[AlarmRecord]) -> int:
         timestamp = _now()
         with closing(self.connect()) as db, db:
+            batch = db.execute(
+                "SELECT status FROM review_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+            if batch is None:
+                raise KeyError(batch_id)
+            if batch["status"] in {"completed", "completed_with_errors", "failed", "cancelled"}:
+                raise ValueError("BATCH_CLOSED")
             for alarm in alarms:
                 self._upsert_alarm_connection(db, alarm, timestamp)
                 db.execute(
@@ -300,6 +307,12 @@ class LocalStore:
                 "WHERE batch_id=? AND status NOT IN ('completed', 'completed_with_errors', 'failed', 'cancelled')",
                 (timestamp, batch_id),
             ).rowcount
+            db.execute(
+                "UPDATE analysis_jobs SET status='cancelled', updated_at=? "
+                "WHERE status='running' AND alarm_id IN ("
+                "SELECT alarm_id FROM review_items WHERE batch_id=? AND status='running')",
+                (timestamp, batch_id),
+            )
             db.execute(
                 "UPDATE review_items SET status='cancelled', updated_at=? "
                 "WHERE batch_id=? AND status IN ('queued', 'retrying')",

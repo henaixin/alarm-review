@@ -87,6 +87,7 @@ async def test_cancelled_running_item_discards_result(tmp_path):
     scheduler.stop()
     assert store.get_batch_item_status(batch_id, alarm.alarm_id) == "cancelled"
     assert store.latest_analysis(alarm.alarm_id)["result"] is None
+    assert store.latest_analysis(alarm.alarm_id)["status"] == "cancelled"
 
 
 def test_cancel_requeues_no_running_result(tmp_path):
@@ -97,3 +98,18 @@ def test_cancel_requeues_no_running_result(tmp_path):
     assert store.cancel_batch(batch_id)
     assert store.get_batch_item_status(batch_id, "cancel-1") == "cancelled"
     assert store.get_batch(batch_id)[0].status == "cancelled"
+
+
+def test_network_error_is_retryable():
+    assert BatchScheduler._retryable(RuntimeError("ALIBABA_HTTP_NETWORK"))
+
+
+def test_closed_batch_rejects_new_items(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch("已完成")
+    alarm = AlarmRecord.from_crip({"data_id": "done-1"})
+    store.add_to_batch(batch_id, [alarm])
+    store.claim_next_batch_item()
+    store.complete_batch_item(batch_id, alarm.alarm_id, "completed")
+    with pytest.raises(ValueError, match="BATCH_CLOSED"):
+        store.add_to_batch(batch_id, [AlarmRecord.from_crip({"data_id": "done-2"})])

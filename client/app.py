@@ -37,6 +37,8 @@ _scheduler: BatchScheduler | None = None
 def scheduler() -> BatchScheduler:
     global _scheduler
     if _scheduler is None or _scheduler.store is not store:
+        if _scheduler is not None:
+            _scheduler.stop()
         _scheduler = BatchScheduler(store, review_service.analyzer)
     return _scheduler
 
@@ -166,6 +168,8 @@ async def get_config():
         "configured": bool(runtime_config.base and runtime_config.username and
                             runtime_config.password and active_key),
         "provider": runtime_config.provider,
+        "alibaba_endpoint": runtime_config.alibaba_endpoint,
+        "alibaba_model": runtime_config.alibaba_model,
     }
 
 
@@ -336,7 +340,12 @@ async def add_batch_items(batch_id: str, request: BatchItems):
             records.append(record)
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    count = store.add_to_batch(batch_id, records)
+    try:
+        count = store.add_to_batch(batch_id, records)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     await scheduler().enqueue()
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}

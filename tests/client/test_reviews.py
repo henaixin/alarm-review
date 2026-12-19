@@ -117,3 +117,20 @@ def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_pa
     finally:
         for name, value in original.items():
             setattr(client_app, name, value)
+
+
+def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "platform:\n  base_url: http://crip\n  username: admin\n  password: pass\n"
+        "ai:\n  provider: alibaba\n  alibaba:\n    key: secret\n"
+        "    endpoint: https://example.test/v1\n    model: qwen-vl-max\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "runtime_config", client_app.RuntimeConfig.from_file(config))
+    with TestClient(client_app.app) as client:
+        response = client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["alibaba_endpoint"] == "https://example.test/v1"
+    assert response.json()["alibaba_model"] == "qwen-vl-max"

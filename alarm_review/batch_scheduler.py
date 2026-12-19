@@ -83,10 +83,11 @@ class BatchScheduler:
         except asyncio.CancelledError:
             raise
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-            self.store.save_analysis_job(alarm_id, "failed", error=str(exc), job_id=job_id)
             if self._is_cancelled(batch_id, alarm_id):
+                self.store.save_analysis_job(alarm_id, "cancelled", error=str(exc), job_id=job_id)
                 self.store.complete_batch_item(batch_id, alarm_id, "cancelled")
                 return
+            self.store.save_analysis_job(alarm_id, "failed", error=str(exc), job_id=job_id)
             attempts = int(item["attempts"])
             if self._retryable(exc) and attempts < len(self.RETRY_DELAYS):
                 self.store.retry_batch_item(batch_id, alarm_id, self.RETRY_DELAYS[attempts], str(exc))
@@ -111,5 +112,8 @@ class BatchScheduler:
         if isinstance(error, FinalAnalysisError):
             return False
         text = str(error).lower()
-        return any(token in text for token in ("timeout", "429", "500", "502", "503", "504", "tempor"))
+        return any(token in text for token in (
+            "timeout", "429", "500", "502", "503", "504", "tempor",
+            "network", "connection", "connection refused", "reset by peer",
+        ))
 
