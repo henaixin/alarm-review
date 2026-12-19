@@ -47,6 +47,16 @@ def test_analyze_rejects_invalid_provider_override():
     assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
 
 
+def test_analyze_rejects_empty_provider_override():
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/missing/analyze",
+            headers={"X-Review-Provider": ""},
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
+
+
 def test_analyze_rejects_invalid_alibaba_endpoint_override():
     with TestClient(client_app.app) as client:
         response = client.post(

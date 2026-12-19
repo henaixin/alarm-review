@@ -31,6 +31,13 @@ def test_workbench_page_has_review_controls():
     assert 'id="review-endpoint"' in response.text
 
 
+def test_config_exposes_provider():
+    with TestClient(app) as client:
+        response = client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["provider"] in {"typesafe", "alibaba"}
+
+
 def test_alarm_query_filters_stable_schema():
     with TestClient(app) as client:
         response = client.get("/api/alarms", params={"algorithm_id": "alg-2"})

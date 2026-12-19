@@ -37,6 +37,13 @@ function select(item) {
 
 async function load() {
   try {
+    const configResponse = await fetch('/api/config');
+    if (configResponse.ok) {
+      const config = await configResponse.json();
+      if (config.provider === 'typesafe' || config.provider === 'alibaba') {
+        $('review-provider').value = config.provider;
+      }
+    }
     const response = await fetch('/api/review-workbench');
     if (!response.ok) throw new Error('load failed');
     state.items = (await response.json()).items || [];

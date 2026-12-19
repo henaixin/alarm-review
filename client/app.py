@@ -133,7 +133,11 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
-    return {"path": str(config_path()), "configured": runtime is not None}
+    return {
+        "path": str(config_path()),
+        "configured": runtime is not None,
+        "provider": runtime_config.provider,
+    }
 
 
 @app.post("/api/config")
@@ -272,7 +276,10 @@ async def get_alarm(alarm_id: str):
 
 @app.post("/api/alarms/{alarm_id}/analyze")
 async def analyze_alarm(alarm_id: str, request: Request):
-    provider = request.headers.get("X-Review-Provider") or runtime_config.provider
+    provider_header = request.headers.get("X-Review-Provider")
+    if provider_header == "":
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    provider = provider_header or runtime_config.provider
     if provider is not None and provider not in {"typesafe", "alibaba"}:
         raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
     key_header = request.headers.get("X-Alibaba-Key" if provider == "alibaba" else "X-TypeSafe-Key")
