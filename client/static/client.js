@@ -42,15 +42,42 @@ function render() {
   rows.replaceChildren(...state.items.map(item => {
     const tr = document.createElement('tr');
     const checked = state.selected.has(item.alarm_id);
-    tr.innerHTML = '<td><input type="checkbox" data-id="' + item.alarm_id + '" '
-      + (checked ? 'checked' : '') + '></td><td>' + (item.created_at || '')
-      + '</td><td>' + (item.camera?.name || '') + '</td><td>'
-      + (item.algorithm?.name || '') + '</td><td>' + (item.alert_type || '')
-      + '</td><td><span class="tag">等级 ' + (item.platform_status?.degree ?? '—')
-      + '</span></td><td><span class="tag">'
-      + (item.local_status?.human_review === 'pending' ? '待复核' : '已完成')
-      + '</span></td><td><button class="muted" data-detail="' + item.alarm_id
-      + '">查看</button></td>';
+    const addCell = (value, className = '') => {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      if (className) cell.className = className;
+      tr.append(cell);
+    };
+    const selectCell = document.createElement('td');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.dataset.id = item.alarm_id;
+    checkbox.checked = checked;
+    selectCell.append(checkbox);
+    tr.append(selectCell);
+    addCell(item.created_at || '');
+    addCell(item.camera?.name || '');
+    addCell(item.algorithm?.name || '');
+    addCell(item.alert_type || '');
+    const degreeCell = document.createElement('td');
+    const degreeTag = document.createElement('span');
+    degreeTag.className = 'tag';
+    degreeTag.textContent = '等级 ' + (item.platform_status?.degree ?? '—');
+    degreeCell.append(degreeTag);
+    tr.append(degreeCell);
+    const reviewCell = document.createElement('td');
+    const reviewTag = document.createElement('span');
+    reviewTag.className = 'tag';
+    reviewTag.textContent = item.local_status?.human_review === 'pending' ? '待复核' : '已完成';
+    reviewCell.append(reviewTag);
+    tr.append(reviewCell);
+    const actionCell = document.createElement('td');
+    const detailButton = document.createElement('button');
+    detailButton.className = 'muted';
+    detailButton.dataset.detail = item.alarm_id;
+    detailButton.textContent = '查看';
+    actionCell.append(detailButton);
+    tr.append(actionCell);
     return tr;
   }));
   $('loading').hidden = true;

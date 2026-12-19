@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -302,7 +303,17 @@ async def add_batch_items(batch_id: str, request: BatchItems):
     if store.get_batch(batch_id) is None:
         raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
     try:
-        records = [_alarm_record(item) for item in request.alarms]
+        records = []
+        for item in request.alarms:
+            record = _alarm_record(item)
+            existing = store.get_alarm(record.alarm_id)
+            if existing and not record.image_url and existing.image_url:
+                merged_raw = {**existing.raw,
+                              **{key: value for key, value in record.raw.items()
+                                 if value not in (None, "")}}
+                record = replace(record, image_url=existing.image_url,
+                                 raw=merged_raw)
+            records.append(record)
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     count = store.add_to_batch(batch_id, records)
