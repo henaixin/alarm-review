@@ -37,8 +37,17 @@ _scheduler: BatchScheduler | None = None
 def scheduler() -> BatchScheduler:
     global _scheduler
     if _scheduler is None or _scheduler.store is not store:
+        if _scheduler is not None:
+            _scheduler.stop()
         _scheduler = BatchScheduler(store, review_service.analyzer)
     return _scheduler
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.stop()
+        _scheduler = None
 
 
 @app.on_event("startup")
@@ -48,8 +57,7 @@ async def start_batch_scheduler():
 
 @app.on_event("shutdown")
 async def stop_batch_scheduler():
-    if _scheduler is not None:
-        _scheduler.stop()
+    stop_scheduler()
 
 
 class BatchCreate(BaseModel):
@@ -86,7 +94,7 @@ def config_path() -> Path:
 
 
 def apply_connection_config(values: ConnectionConfig) -> None:
-    global store, review_service, crip_adapter, runtime, runtime_config, query_service, _scheduler
+    global store, review_service, crip_adapter, runtime, runtime_config, query_service
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -120,15 +128,14 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     except Exception:
         temporary_path.unlink(missing_ok=True)
         raise
-    if _scheduler is not None:
-        _scheduler.stop()
-        _scheduler = None
+    stop_scheduler()
     runtime_config = settings
     runtime = create_runtime(settings)
     store = runtime.review.store
     review_service = runtime.review
     crip_adapter = runtime.crip
     query_service = AlarmQueryService(crip_adapter, store)
+    scheduler().start()
 
 _SAMPLE_ALARMS = [
     {
@@ -343,6 +350,8 @@ async def add_batch_items(batch_id: str, request: BatchItems):
         raise HTTPException(status_code=422, detail=str(exc)) from None
     try:
         count = store.add_to_batch(batch_id, records)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND") from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     await scheduler().enqueue()
@@ -464,7 +473,6 @@ async def save_review(alarm_id: str, request: ReviewRequest):
         store.upsert_alarm(record)
     try:
         result = store.save_review(alarm_id, request.verdict, request.note, request.source)
-        store.update_alarm_queue_status(alarm_id, "completed")
         return result
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None

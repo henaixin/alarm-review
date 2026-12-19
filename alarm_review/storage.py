@@ -177,7 +177,7 @@ class LocalStore:
             if batch["status"] in {
                 "cancelling", "completed", "completed_with_errors", "failed", "cancelled",
             }:
-                raise ValueError("cannot add items to a terminal batch")
+                raise ValueError("BATCH_CLOSED")
             for alarm in alarms:
                 self._upsert_alarm_connection(db, alarm, timestamp)
                 db.execute(

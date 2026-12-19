@@ -94,7 +94,6 @@ async function analyze() {
   state.current.ai = result.result || null;
   state.current.ai_status = result.status || 'completed';
   state.current.ai_error = null;
-  state.current.queue_status = 'ai_completed';
   select(state.current);
 }
 
@@ -106,7 +105,6 @@ async function save(verdict) {
   });
   if (response.ok) {
     state.current.review = await response.json();
-    state.current.queue_status = 'completed';
   }
   $('save-status').textContent = response.ok ? '已保存' + labels[verdict] + '结果' : '保存失败';
   select(state.current);
