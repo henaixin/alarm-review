@@ -47,6 +47,9 @@ def test_adapter_login_search_and_options():
             return httpx.Response(200, json={"user_token": "session"})
         assert request.headers["Authorization"] == "Bearer session"
         if request.url.path == "/cb/log/search":
+            assert request.content
+            assert json.loads(request.content)["current"] == 3
+            assert json.loads(request.content)["page_size"] == 25
             return httpx.Response(200, json={"data": [{"id": 1, "data_id": "d1", "alert_id": 2}], "total": 1})
         if request.url.path == "/usm/camera/list":
             return httpx.Response(200, json={"data": [{"camera_uuid": "c1", "camera_name": "相机"}]})
@@ -59,7 +62,7 @@ def test_adapter_login_search_and_options():
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             adapter = CripAdapter(config, client)
-            alarms, total = await adapter.search({"page_size": 1})
+            alarms, total = await adapter.search({"current": 3, "page_size": 25})
             assert total == 1 and alarms[0].alarm_id == "d1"
             assert (await adapter.cameras())[0].id == "c1"
             assert (await adapter.algorithms())[0].name == "算法"

@@ -52,6 +52,9 @@ class LocalStore:
                 batch_id TEXT NOT NULL REFERENCES review_batches(batch_id) ON DELETE CASCADE,
                 alarm_id TEXT NOT NULL REFERENCES alarms(alarm_id) ON DELETE CASCADE,
                 status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT,
+                claimed_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (batch_id, alarm_id)
@@ -83,6 +86,13 @@ class LocalStore:
             );
             """
         )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(review_items)")}
+        if "attempts" not in columns:
+            db.execute("ALTER TABLE review_items ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        if "next_attempt_at" not in columns:
+            db.execute("ALTER TABLE review_items ADD COLUMN next_attempt_at TEXT")
+        if "claimed_at" not in columns:
+            db.execute("ALTER TABLE review_items ADD COLUMN claimed_at TEXT")
 
     def upsert_alarm(self, alarm: AlarmRecord) -> str:
         timestamp = _now()
@@ -159,10 +169,19 @@ class LocalStore:
     def add_to_batch(self, batch_id: str, alarms: list[AlarmRecord]) -> int:
         timestamp = _now()
         with closing(self.connect()) as db, db:
+            batch = db.execute(
+                "SELECT status FROM review_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+            if batch is None:
+                raise KeyError(batch_id)
+            if batch["status"] in {"completed", "completed_with_errors", "failed", "cancelled"}:
+                raise ValueError("BATCH_CLOSED")
             for alarm in alarms:
                 self._upsert_alarm_connection(db, alarm, timestamp)
                 db.execute(
-                    "INSERT OR IGNORE INTO review_items VALUES (?, ?, 'pending', ?, ?)",
+                    "INSERT OR IGNORE INTO review_items "
+                    "(batch_id, alarm_id, status, attempts, created_at, updated_at) "
+                    "VALUES (?, ?, 'queued', 0, ?, ?)",
                     (batch_id, alarm.alarm_id, timestamp, timestamp),
                 )
             row = db.execute(
@@ -195,6 +214,179 @@ class LocalStore:
             ).fetchall()
         batch = ReviewBatch(**dict(row))
         return batch, [str(item["alarm_id"]) for item in items]
+
+    def get_batch_item_status(self, batch_id: str, alarm_id: str) -> str | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT status FROM review_items WHERE batch_id=? AND alarm_id=?",
+                (batch_id, alarm_id),
+            ).fetchone()
+        return str(row["status"]) if row else None
+
+    def get_batch_items(self, batch_id: str) -> list[dict]:
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT batch_id, alarm_id, status, attempts, next_attempt_at, claimed_at, "
+                "created_at, updated_at FROM review_items WHERE batch_id=? ORDER BY created_at",
+                (batch_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def claim_next_batch_item(self, now: str | None = None) -> dict | None:
+        """Atomically claim one ready item so concurrent workers cannot duplicate it."""
+        timestamp = now or _now()
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT i.batch_id, i.alarm_id, i.attempts FROM review_items i "
+                "JOIN review_batches b ON b.batch_id=i.batch_id "
+                "WHERE i.status IN ('queued', 'retrying') "
+                "AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= ?) "
+                "AND b.status IN ('open', 'running') ORDER BY i.created_at LIMIT 1",
+                (timestamp,),
+            ).fetchone()
+            if row is None:
+                db.commit()
+                return None
+            updated = db.execute(
+                "UPDATE review_items SET status='running', claimed_at=?, updated_at=? "
+                "WHERE batch_id=? AND alarm_id=? AND status IN ('queued', 'retrying')",
+                (timestamp, timestamp, row["batch_id"], row["alarm_id"]),
+            )
+            if updated.rowcount != 1:
+                db.rollback()
+                return None
+            db.execute(
+                "UPDATE review_batches SET status='running', updated_at=? "
+                "WHERE batch_id=? AND status='open'",
+                (timestamp, row["batch_id"]),
+            )
+            db.commit()
+            return {"batch_id": row["batch_id"], "alarm_id": row["alarm_id"],
+                    "attempts": int(row["attempts"])}
+
+    def complete_batch_item(self, batch_id: str, alarm_id: str, status: str,
+                            error: str | None = None) -> None:
+        if status not in {"completed", "failed_final", "cancelled"}:
+            raise ValueError("invalid terminal item status")
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE review_items SET status=?, updated_at=?, claimed_at=NULL "
+                "WHERE batch_id=? AND alarm_id=? AND status='running'",
+                (status, timestamp, batch_id, alarm_id),
+            )
+            if error:
+                db.execute("UPDATE analysis_jobs SET error=? WHERE alarm_id=? AND status='failed'",
+                           (error, alarm_id))
+            self._refresh_batch_status(db, batch_id, timestamp)
+
+    def retry_batch_item(self, batch_id: str, alarm_id: str, delay_seconds: int,
+                         error: str | None = None) -> None:
+        timestamp = _now()
+        due = datetime.fromisoformat(timestamp) .timestamp() + delay_seconds
+        due_at = datetime.fromtimestamp(due, UTC).isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE review_items SET status='retrying', attempts=attempts+1, "
+                "next_attempt_at=?, updated_at=?, claimed_at=NULL "
+                "WHERE batch_id=? AND alarm_id=? AND status='running'",
+                (due_at, timestamp, batch_id, alarm_id),
+            )
+            if error:
+                db.execute("UPDATE analysis_jobs SET error=? WHERE alarm_id=? AND status='failed'",
+                           (error, alarm_id))
+            db.execute("UPDATE review_batches SET status='running', updated_at=? WHERE batch_id=?",
+                       (timestamp, batch_id))
+
+    def cancel_batch(self, batch_id: str) -> bool:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            changed = db.execute(
+                "UPDATE review_batches SET status='cancelling', updated_at=? "
+                "WHERE batch_id=? AND status NOT IN ('completed', 'completed_with_errors', 'failed', 'cancelled')",
+                (timestamp, batch_id),
+            ).rowcount
+            db.execute(
+                "UPDATE analysis_jobs SET status='cancelled', updated_at=? "
+                "WHERE status='running' AND alarm_id IN ("
+                "SELECT alarm_id FROM review_items WHERE batch_id=? AND status='running')",
+                (timestamp, batch_id),
+            )
+            db.execute(
+                "UPDATE review_items SET status='cancelled', updated_at=? "
+                "WHERE batch_id=? AND status IN ('queued', 'retrying')",
+                (timestamp, batch_id),
+            )
+            self._refresh_batch_status(db, batch_id, timestamp)
+        return changed > 0
+
+    def retry_failed_items(self, batch_id: str) -> int:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            count = db.execute(
+                "UPDATE review_items SET status='queued', attempts=0, next_attempt_at=NULL, "
+                "claimed_at=NULL, updated_at=? WHERE batch_id=? AND status='failed_final'",
+                (timestamp, batch_id),
+            ).rowcount
+            if count:
+                db.execute("UPDATE review_batches SET status='open', updated_at=? WHERE batch_id=?",
+                           (timestamp, batch_id))
+        return count
+
+    @staticmethod
+    def _refresh_batch_status(db: sqlite3.Connection, batch_id: str, timestamp: str) -> None:
+        batch = db.execute(
+            "SELECT status FROM review_batches WHERE batch_id=?", (batch_id,)
+        ).fetchone()
+        if batch is None:
+            return
+        statuses = [row["status"] for row in db.execute(
+            "SELECT status FROM review_items WHERE batch_id=?", (batch_id,)
+        )]
+        if not statuses:
+            return
+        if any(status in {"queued", "retrying", "running"} for status in statuses):
+            next_status = "cancelling" if batch["status"] == "cancelling" else "running"
+        elif batch["status"] == "cancelling" or all(status == "cancelled" for status in statuses):
+            next_status = "cancelled"
+        elif all(status == "completed" for status in statuses):
+            next_status = "completed"
+        elif all(status == "failed_final" for status in statuses):
+            next_status = "failed"
+        else:
+            next_status = "completed_with_errors"
+        db.execute("UPDATE review_batches SET status=?, updated_at=? WHERE batch_id=?",
+                   (next_status, timestamp, batch_id))
+
+    def recover_running_items(self) -> int:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            count = db.execute(
+                "UPDATE review_items SET status=CASE WHEN "
+                "(SELECT status FROM review_batches WHERE batch_id=review_items.batch_id)="
+                "'cancelling' THEN 'cancelled' ELSE 'queued' END, "
+                "claimed_at=NULL, updated_at=? WHERE status='running'", (timestamp,)
+            ).rowcount
+            for row in db.execute("SELECT batch_id FROM review_batches WHERE status IN ('running', 'cancelling')"):
+                self._refresh_batch_status(db, row["batch_id"], timestamp)
+        return count
+
+    def batch_for_alarm(self, alarm_id: str) -> str | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT batch_id FROM review_items WHERE alarm_id=? ORDER BY updated_at DESC LIMIT 1",
+                (str(alarm_id),),
+            ).fetchone()
+        return str(row["batch_id"]) if row else None
+
+    def update_alarm_queue_status(self, alarm_id: str, status: str) -> None:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE review_items SET status=?, updated_at=? WHERE alarm_id=?",
+                (status, timestamp, str(alarm_id)),
+            )
 
     def latest_batch(self) -> tuple[ReviewBatch, list[str]] | None:
         with closing(self.connect()) as db:

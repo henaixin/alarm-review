@@ -26,6 +26,7 @@
       <button id="search" class="primary">查询</button>
     </section>
     <section class="toolbar"><span id="summary">正在加载…</span><span id="selected">已选择 0 条</span><button id="select-page">全选当前页</button><button id="clear-selection">清空选择</button><button id="batch" class="primary" disabled>加入复核批次</button></section>
+    <nav class="pagination" aria-label="告警分页"><button id="previous-page">上一页</button><span id="page-status">第 1 页</span><button id="next-page">下一页</button></nav>
     <section id="loading" class="state">正在加载告警…</section>
     <section id="empty" class="state" hidden>没有符合条件的告警</section>
     <section id="error" class="state error" hidden>查询失败，请检查本地服务或 CRIP 连接</section>
@@ -40,10 +41,15 @@
       <label>用户名<input id="config-user" value="admin"></label>
       <label>密码<input id="config-password" type="password"></label>
       <label>TypeSafe Key<input id="config-key" type="password"></label>
+      <label>Provider<select id="config-provider"><option value="typesafe">TypeSafe</option><option value="alibaba">Alibaba</option></select></label>
+      <label>Alibaba API Key<input id="config-alibaba-key" type="password"></label>
+      <label>Alibaba Endpoint<input id="config-alibaba-endpoint" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"></label>
+      <label>Alibaba Model<input id="config-alibaba-model" placeholder="qwen-vl-max"></label>
       <p id="config-message" role="status"></p>
       <button value="cancel">取消</button><button id="save-config" class="primary" value="default">保存并连接</button>
     </form>
   </dialog>
+  <dialog id="detail-dialog"><article><h2 id="detail-title">告警详情</h2><p id="detail-meta"></p><img id="detail-image" alt="告警抓拍图片" hidden><p id="detail-image-error" class="error" hidden>图片加载失败，请检查 CRIP 图片地址和连接。</p><p><a id="detail-workbench" href="/workbench">打开复核工作台</a></p><button id="detail-close">关闭</button></article></dialog>
   <script src="/static/client.js"></script>
 </body>
 </html>
