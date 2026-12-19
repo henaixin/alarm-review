@@ -81,6 +81,11 @@ class Config:
         if self.provider not in {"typesafe", "alibaba"}:
             raise ValueError("Invalid review provider. Expected 'typesafe' or 'alibaba'")
         if self.provider == "alibaba":
+            if any(
+                character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F
+                for character in self.alibaba_endpoint
+            ):
+                raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
             try:
                 parsed = urlparse(self.alibaba_endpoint)
                 port = parsed.port

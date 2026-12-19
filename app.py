@@ -207,7 +207,7 @@ async def ai(key, request: Request):
             alarm_description(row),
         )
         return store.save_ai(key, result, row)
-    except ValueError:
+    except (ValueError, httpx.InvalidURL):
         raise HTTPException(400, "INVALID_ALIBABA_CONFIG") from None
     except UpstreamError as e:
         fail(e)

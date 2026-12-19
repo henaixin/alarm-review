@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const labels = {positive: "正报", negative: "误报", uncertain: "存疑"};
 const scenes = {target_visible: "目标可见", normal_activity: "正常活动", low_quality: "画质不足", wrong_scene: "场景不符"};
-let items = [], total = null, current = null, configured = false, busy = false;
+let items = [], total = null, current = null, configured = {typesafe: false, alibaba: false}, busy = false;
 let provider = 'typesafe';
 const route = (row, action) => '/api/alarms/' + encodeURIComponent(row.key) + '/' + action;
 
@@ -122,7 +122,7 @@ async function review(verdict) {
 }
 
 function keyStatus() {
-    $('key-status').textContent = configured || sessionStorage.getItem(provider) ? `${provider} 已配置` : `${provider} 未配置`;
+    $('key-status').textContent = configured[provider] || sessionStorage.getItem(provider) ? `${provider} 已配置` : `${provider} 未配置`;
     const alibaba = provider === 'alibaba';
     $('endpoint-setting').hidden = !alibaba;
     $('model-setting').hidden = !alibaba;
@@ -161,7 +161,7 @@ run(async () => {
     const health = await api('/api/health');
     provider = health.provider;
     $('provider').value = provider;
-    configured = provider === 'alibaba' ? health.alibaba_configured : health.typesafe_configured;
+    configured = {typesafe: health.typesafe_configured, alibaba: health.alibaba_configured};
     $('endpoint').value = health.alibaba_endpoint || '';
     $('model').value = health.alibaba_model || '';
     keyStatus();

@@ -48,6 +48,20 @@ def test_alibaba_analyze_uses_compatible_endpoint_and_model():
     assert result["verdict"] == "negative"
 
 
+def test_alibaba_analyze_maps_network_errors_to_upstream_error():
+    def handler(request):
+        raise httpx.ConnectError("offline", request=request)
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            return await analyze(client, Config(), "key", b"image", "alarm")
+
+    with pytest.raises(UpstreamError, match="ALIBABA_HTTP_NETWORK"):
+        asyncio.run(run())
+
+
 def test_config_rejects_unknown_provider():
     with pytest.raises(ValueError, match="Invalid review provider"):
         Config(provider="unknown")
@@ -60,6 +74,8 @@ def test_config_rejects_unknown_provider():
         ("https://example.test/v1/chat/completions", ""),
         ("https://example.test:abc/v1/chat/completions", "qwen-vl-max"),
         ("https://example.test:70000/v1/chat/completions", "qwen-vl-max"),
+        ("https://example.test/v1/chat/completions\n", "qwen-vl-max"),
+        ("https://exa mple.test/v1/chat/completions", "qwen-vl-max"),
     ],
 )
 def test_alibaba_config_rejects_empty_endpoint_or_model(endpoint, model):

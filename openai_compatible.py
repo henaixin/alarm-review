@@ -1,3 +1,5 @@
+import httpx
+
 from crip import UpstreamError
 
 
@@ -18,11 +20,16 @@ class OpenAICompatibleAdapter:
         raise NotImplementedError
 
     async def analyze(self, client, key, photo, alarm):
-        response = await client.post(
-            self.endpoint,
-            headers={"Authorization": f"Bearer {key}"},
-            json=self.build_body(photo, alarm),
-        )
+        try:
+            response = await client.post(
+                self.endpoint,
+                headers={"Authorization": f"Bearer {key}"},
+                json=self.build_body(photo, alarm),
+            )
+        except httpx.InvalidURL:
+            raise
+        except httpx.HTTPError as error:
+            raise UpstreamError(f"{self.http_error_prefix}_NETWORK") from error
         if not response.is_success:
             raise UpstreamError(f"{self.http_error_prefix}_{response.status_code}")
         try:
