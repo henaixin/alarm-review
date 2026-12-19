@@ -2,6 +2,7 @@ import base64
 import json
 
 from crip import UpstreamError
+from openai_compatible import OpenAICompatibleAdapter
 
 
 PROMPT = (
@@ -58,7 +59,9 @@ def parse(payload):
     confidence = result.get("confidence")
     if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
         _invalid()
-    box = _box(result.get("box"))
+    if "box" not in result:
+        _invalid()
+    box = _box(result["box"])
     return {
         "verdict": result["verdict"],
         "confidence": confidence,
@@ -68,26 +71,29 @@ def parse(payload):
     }
 
 
+class AlibabaAdapter(OpenAICompatibleAdapter):
+    invalid_response_code = "ALIBABA_RESPONSE_INVALID"
+    http_error_prefix = "ALIBABA_HTTP"
+
+    def build_body(self, photo, alarm):
+        return {
+            "model": self.model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": f"报警描述：{alarm}\n{PROMPT}"},
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:image/jpeg;base64,{base64.b64encode(photo).decode()}"
+                    }},
+                ],
+            }],
+            "temperature": 0,
+        }
+
+    def parse_response(self, payload):
+        return parse(payload)
+
+
 async def analyze(client, config, key, photo, alarm):
-    body = {
-        "model": config.alibaba_model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": f"报警描述：{alarm}\n{PROMPT}"},
-                {"type": "image_url", "image_url": {
-                    "url": f"data:image/jpeg;base64,{base64.b64encode(photo).decode()}"
-                }},
-            ],
-        }],
-        "temperature": 0,
-    }
-    response = await client.post(
-        config.alibaba_endpoint, headers={"Authorization": f"Bearer {key}"}, json=body
-    )
-    if not response.is_success:
-        raise UpstreamError(f"ALIBABA_HTTP_{response.status_code}")
-    try:
-        return parse(response.json())
-    except (ValueError, TypeError):
-        _invalid()
+    adapter = AlibabaAdapter(config.alibaba_endpoint, config.alibaba_model)
+    return await adapter.analyze(client, key, photo, alarm)

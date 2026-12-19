@@ -2,6 +2,7 @@ import csv
 import io
 import json
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -90,6 +91,8 @@ async def health():
         "typesafe_configured": bool(config.typesafe_key),
         "provider": config.provider,
         "alibaba_configured": bool(config.alibaba_key),
+        "alibaba_endpoint": config.alibaba_endpoint,
+        "alibaba_model": config.alibaba_model,
     }
 
 
@@ -187,10 +190,24 @@ async def ai(key, request: Request):
         return JSONResponse({"error": f"{provider.upper()}_KEY_REQUIRED"}, status_code=400)
     row = alarm_snapshot(key)
     try:
+        active_config = config
+        if provider == "alibaba":
+            active_config = replace(
+                config,
+                alibaba_endpoint=request.headers.get("X-Alibaba-Endpoint")
+                or config.alibaba_endpoint,
+                alibaba_model=request.headers.get("X-Alibaba-Model") or config.alibaba_model,
+            )
         result = await adapter.analyze(
-            client, config, api_key, await crip.image(row.get("url", "")), alarm_description(row)
+            client,
+            active_config,
+            api_key,
+            await crip.image(row.get("url", "")),
+            alarm_description(row),
         )
         return store.save_ai(key, result, row)
+    except ValueError:
+        raise HTTPException(400, "INVALID_ALIBABA_CONFIG") from None
     except UpstreamError as e:
         fail(e)
 

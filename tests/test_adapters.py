@@ -53,6 +53,20 @@ def test_config_rejects_unknown_provider():
         Config(provider="unknown")
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "model"),
+    [("", "qwen-vl-max"), ("https://example.test/v1/chat/completions", "")],
+)
+def test_alibaba_config_rejects_empty_endpoint_or_model(endpoint, model):
+    with pytest.raises(ValueError, match="Invalid Alibaba"):
+        Config(provider="alibaba", alibaba_endpoint=endpoint, alibaba_model=model)
+
+
+def test_alibaba_parse_requires_explicit_box_null_or_coordinates():
+    with pytest.raises(UpstreamError, match="ALIBABA_RESPONSE_INVALID"):
+        parse({"choices": [{"message": {"content": '{"verdict":"positive","confidence":0.8}'}}]})
+
+
 def test_environment_overrides_yaml(monkeypatch, tmp_path):
     config_file = tmp_path / "config.yaml"
     config_file.write_text(

@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
 UA = "alarm-review-demo/0.1"
@@ -79,6 +80,12 @@ class Config:
             raise ValueError("Invalid TypeSafe thresholds")
         if self.provider not in {"typesafe", "alibaba"}:
             raise ValueError("Invalid review provider. Expected 'typesafe' or 'alibaba'")
+        if self.provider == "alibaba":
+            parsed = urlparse(self.alibaba_endpoint)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
+            if not self.alibaba_model.strip():
+                raise ValueError("Invalid Alibaba model. It must not be empty")
 
     @property
     def crip_configured(self):
