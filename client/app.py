@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -252,11 +252,24 @@ async def get_alarm(alarm_id: str):
 
 
 @app.post("/api/alarms/{alarm_id}/analyze")
-async def analyze_alarm(alarm_id: str):
+async def analyze_alarm(alarm_id: str, request: Request):
+    provider = request.headers.get("X-Review-Provider")
+    if provider is not None and provider not in {"typesafe", "alibaba"}:
+        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
+    key = request.headers.get("X-Alibaba-Key" if provider == "alibaba" else "X-TypeSafe-Key")
+    endpoint = request.headers.get("X-Alibaba-Endpoint") if provider == "alibaba" else None
+    model = request.headers.get("X-Alibaba-Model") if provider == "alibaba" else None
     try:
-        return await review_service.analyze(alarm_id)
+        service = review_service
+        if any(value is not None for value in (provider, key, endpoint, model)):
+            settings = runtime_config.with_overrides(provider=provider, key=key,
+                                                      endpoint=endpoint, model=model)
+            service = create_runtime(settings, client=runtime.client).review
+        return await service.analyze(alarm_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="INVALID_ALIBABA_CONFIG") from None
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 

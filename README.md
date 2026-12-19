@@ -20,9 +20,14 @@ platform:
   password_env: "CRIP_PASSWORD"
 
 ai:
+  provider: typesafe
   api_key_env: "TYPESAFE_API_KEY"
   positive_threshold: 0.7
   negative_threshold: 0.3
+  alibaba:
+    api_key_env: "ALIBABA_API_KEY"
+    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    model: "qwen-vl-max"
 
 storage:
   directory: "%LOCALAPPDATA%/AlarmReview"
@@ -46,6 +51,10 @@ python mcp_entry.py
 - [需求规格](docs/requirements-spec.md)
 - [软件开发设计](docs/software-development-design.md)
 - [内网 Runner 配置](docs/内网Runner配置.md)
+
+将 `ai.provider` 设为 `alibaba` 或设置 `REVIEW_PROVIDER=alibaba` 可启用 Alibaba。
+`ALIBABA_API_KEY`、`ALIBABA_ENDPOINT` 和 `ALIBABA_MODEL` 的环境变量优先于 YAML 配置。
+未选择 provider 时使用 TypeSafe。
 
 ## 目录约定
 
