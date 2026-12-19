@@ -1,4 +1,4 @@
-const state = {items: [], selected: new Set(), page: 1, pageSize: 50, total: 0, hasNext: false};
+const state = {items: [], itemsById: new Map(), selected: new Set(), page: 1, pageSize: 50, total: 0, hasNext: false};
 const $ = id => document.getElementById(id);
 
 function query() {
@@ -79,11 +79,16 @@ async function load(resetSelection = false) {
     if (!response.ok) throw new Error('query failed');
     const data = await response.json();
     state.items = data.items || [];
+    state.items.forEach(item => state.itemsById.set(item.alarm_id, item));
     state.total = data.total || 0;
     state.page = data.page || state.page;
     state.pageSize = data.page_size || state.pageSize;
     state.hasNext = Boolean(data.has_next);
-    if (resetSelection) state.selected.clear();
+    if (resetSelection) {
+      state.selected.clear();
+      state.itemsById.clear();
+      state.items.forEach(item => state.itemsById.set(item.alarm_id, item));
+    }
     render();
   } catch (error) {
     $('loading').hidden = true;
@@ -95,7 +100,7 @@ async function load(resetSelection = false) {
 async function createBatch() {
   if (!state.selected.size) return;
   const name = '告警批次 ' + new Date().toLocaleString();
-  const alarms = state.items.filter(item => state.selected.has(item.alarm_id));
+  const alarms = [...state.selected].map(alarmId => state.itemsById.get(alarmId)).filter(Boolean);
   const created = await fetch('/api/batches', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({name})});
   if (!created.ok) throw new Error('batch create failed');

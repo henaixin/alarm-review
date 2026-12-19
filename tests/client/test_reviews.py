@@ -1,3 +1,4 @@
+import yaml
 from fastapi.testclient import TestClient
 
 import client.app as client_app
@@ -82,3 +83,37 @@ def test_analyze_requires_alibaba_key(tmp_path, monkeypatch):
         )
     assert response.status_code == 400
     assert response.json()["detail"] == "ALIBABA_KEY_REQUIRED"
+
+
+def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "platform:\n  base_url: http://old\n  username: admin\n  password: old-password\n"
+        "ai:\n  api_key: old-typesafe\n  provider: typesafe\n",
+        encoding="utf-8",
+    )
+    original = {name: getattr(client_app, name) for name in
+                ("config_path", "store", "runtime", "runtime_config", "review_service",
+                 "crip_adapter", "query_service")}
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    try:
+        with TestClient(client_app.app) as client:
+            saved = client.post("/api/config", json={
+                "base_url": "http://new", "username": "admin", "provider": "alibaba",
+                "alibaba_endpoint": "https://example.test/v1", "alibaba_model": "qwen-vl-max",
+            })
+            assert saved.status_code == 200
+            settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+            assert settings["platform"]["password"] == "old-password"
+            assert settings["ai"]["api_key"] == "old-typesafe"
+            before = config.read_text(encoding="utf-8")
+            rejected = client.post("/api/config", json={
+                "base_url": "http://new", "username": "admin", "provider": "alibaba",
+                "alibaba_endpoint": "ftp://bad host/x",
+            })
+            assert rejected.status_code == 422
+            assert config.read_text(encoding="utf-8") == before
+    finally:
+        for name, value in original.items():
+            setattr(client_app, name, value)

@@ -204,6 +204,14 @@ class LocalStore:
             ).fetchone()
         return str(row["status"]) if row else None
 
+    def update_alarm_queue_status(self, alarm_id: str, status: str) -> None:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE review_items SET status=?, updated_at=? WHERE alarm_id=?",
+                (status, timestamp, str(alarm_id)),
+            )
+
     def latest_batch(self) -> tuple[ReviewBatch, list[str]] | None:
         with closing(self.connect()) as db:
             row = db.execute(

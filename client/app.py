@@ -1,5 +1,4 @@
 import os
-import sys
 from pathlib import Path
 from typing import Literal
 
@@ -20,9 +19,9 @@ ROOT = Path(__file__).parent
 app = FastAPI(title="CRIP 告警复核客户端")
 STATIC_ROOT = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
-config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
+bootstrap_config_path = Path(os.getenv("ALARM_REVIEW_CONFIG", Path.cwd() / "config.yaml"))
 try:
-    runtime_config = RuntimeConfig.from_file(config_path) if config_path.exists() else RuntimeConfig.from_env()
+    runtime_config = RuntimeConfig.from_file(bootstrap_config_path) if bootstrap_config_path.exists() else RuntimeConfig.from_env()
 except (OSError, ValueError, TypeError, KeyError):
     runtime_config = RuntimeConfig.from_env()
 store = LocalStore(runtime_config.database)
@@ -62,8 +61,7 @@ def config_path() -> Path:
     configured = os.getenv("ALARM_REVIEW_CONFIG")
     if configured:
         return Path(configured)
-    executable_dir = Path(sys.executable).resolve().parent
-    return executable_dir / "config.yaml"
+    return Path.cwd() / "config.yaml"
 
 
 def apply_connection_config(values: ConnectionConfig) -> None:
@@ -72,27 +70,35 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     payload = payload or {}
-    payload["platform"] = {
-        **(payload.get("platform") or {}),
-        "base_url": values.base_url,
-        "username": values.username,
-        "password": values.password,
-    }
-    payload["ai"] = {**(payload.get("ai") or {}), "api_key": values.typesafe_key}
+    platform = {**(payload.get("platform") or {}), "base_url": values.base_url,
+                "username": values.username}
+    if values.password:
+        platform["password"] = values.password
+    payload["platform"] = platform
+    ai = {**(payload.get("ai") or {})}
+    if values.typesafe_key:
+        ai["api_key"] = values.typesafe_key
     if values.provider is not None:
-        payload["ai"]["provider"] = values.provider
+        ai["provider"] = values.provider
     if values.alibaba_key or values.alibaba_endpoint or values.alibaba_model:
-        alibaba = {**(payload["ai"].get("alibaba") or {})}
+        alibaba = {**(ai.get("alibaba") or {})}
         if values.alibaba_key:
             alibaba["key"] = values.alibaba_key
         if values.alibaba_endpoint:
             alibaba["endpoint"] = values.alibaba_endpoint
         if values.alibaba_model:
             alibaba["model"] = values.alibaba_model
-        payload["ai"]["alibaba"] = alibaba
+        ai["alibaba"] = alibaba
+    payload["ai"] = ai
     payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    settings = RuntimeConfig.from_file(path)
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    temporary_path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    try:
+        settings = RuntimeConfig.from_file(temporary_path)
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
     runtime_config = settings
     runtime = create_runtime(settings)
     store = runtime.review.store
@@ -142,7 +148,10 @@ async def get_config():
 
 @app.post("/api/config")
 async def save_config(values: ConnectionConfig):
-    apply_connection_config(values)
+    try:
+        apply_connection_config(values)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"path": str(config_path()), "configured": True}
 
 
@@ -163,6 +172,8 @@ async def alarms(
             rows = [row for row in rows if row["platform_status"]["degree"] == degree]
         if archived is not None:
             rows = [row for row in rows if row["platform_status"]["archived"] == archived]
+        if human_review:
+            rows = [row for row in rows if row["local_status"]["human_review"] == human_review]
         start = (current - 1) * page_size
         return {"items": rows[start:start + page_size], "total": len(rows),
                 "page": current, "page_size": page_size,
@@ -172,13 +183,27 @@ async def alarms(
              "degree": degree, "handle_status": handle_status, "archived": archived,
              "current": current, "page_size": page_size}
     try:
-        result = await query_service.search({k: v for k, v in query.items() if v is not None})
+        if human_review:
+            query["current"] = 1
+            query["page_size"] = 200
+            first_page = await query_service.search({k: v for k, v in query.items() if v is not None})
+            all_items = list(first_page["items"])
+            total_platform = first_page["total"]
+            next_page = 2
+            while len(all_items) < total_platform:
+                page = await query_service.search({**{k: v for k, v in query.items() if v is not None},
+                                                   "current": next_page})
+                all_items.extend(page["items"])
+                next_page += 1
+            matching = [row for row in all_items if row["local_status"]["human_review"] == human_review]
+            start = (current - 1) * page_size
+            result = {"items": matching[start:start + page_size], "total": len(matching),
+                      "page": current, "page_size": page_size,
+                      "has_next": start + page_size < len(matching)}
+        else:
+            result = await query_service.search({k: v for k, v in query.items() if v is not None})
     except (CripError, OSError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
-    if human_review:
-        result["items"] = [row for row in result["items"]
-                           if row["local_status"]["human_review"] == human_review]
-        result["total"] = len(result["items"])
     result["has_next"] = current * page_size < result["total"]
     return result
 
@@ -189,22 +214,34 @@ async def workbench():
 
 
 @app.get("/api/review-workbench")
-async def review_workbench(batch_id: str | None = Query(default=None)):
+async def review_workbench(batch_id: str | None = Query(default=None), alarm_id: str | None = Query(default=None)):
     selected = store.get_batch(batch_id) if batch_id else store.latest_batch()
+    if alarm_id and (selected is None or alarm_id not in selected[1]):
+        alarm_result = ReviewService(store).get_alarm(alarm_id)
+        if alarm_result is None:
+            return {"batch_id": None, "items": []}
+        item = alarm_result["alarm"]
+        analysis = alarm_result["analysis"]
+        item["ai"] = analysis["result"] if analysis else None
+        item["ai_status"] = analysis["status"] if analysis else "queued"
+        item["ai_error"] = analysis["error"] if analysis else None
+        item["review"] = store.get_review(alarm_id)
+        item["queue_status"] = "not_queued"
+        return {"batch_id": None, "batch_status": None, "items": [item]}
     if selected is None:
         return {"batch_id": None, "items": []}
     batch, alarm_ids = selected
     items = []
-    for alarm_id in alarm_ids:
-        result = ReviewService(store).get_alarm(alarm_id)
+    for item_alarm_id in alarm_ids:
+        result = ReviewService(store).get_alarm(item_alarm_id)
         if result:
             item = result["alarm"]
             analysis = result["analysis"]
             item["ai"] = analysis["result"] if analysis else None
             item["ai_status"] = analysis["status"] if analysis else "queued"
             item["ai_error"] = analysis["error"] if analysis else None
-            item["review"] = store.get_review(alarm_id)
-            item["queue_status"] = store.get_batch_item_status(batch.batch_id, alarm_id) or "queued"
+            item["review"] = store.get_review(item_alarm_id)
+            item["queue_status"] = store.get_batch_item_status(batch.batch_id, item_alarm_id) or "queued"
             items.append(item)
     return {"batch_id": batch.batch_id, "batch_status": batch.status, "items": items}
 
@@ -243,6 +280,8 @@ def _alarm_record(payload: dict) -> AlarmRecord:
 
 @app.post("/api/batches", status_code=201)
 async def create_batch(request: BatchCreate):
+    if not request.name.strip():
+        raise HTTPException(status_code=422, detail="BATCH_NAME_REQUIRED")
     batch_id = store.create_batch(request.name)
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
@@ -252,7 +291,10 @@ async def create_batch(request: BatchCreate):
 async def add_batch_items(batch_id: str, request: BatchItems):
     if store.get_batch(batch_id) is None:
         raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND")
-    records = [_alarm_record(item) for item in request.alarms]
+    try:
+        records = [_alarm_record(item) for item in request.alarms]
+    except (TypeError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     count = store.add_to_batch(batch_id, records)
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}
@@ -343,6 +385,8 @@ async def save_review(alarm_id: str, request: ReviewRequest):
             raise HTTPException(status_code=400, detail="ALARM_ID_MISMATCH")
         store.upsert_alarm(record)
     try:
-        return store.save_review(alarm_id, request.verdict, request.note, request.source)
+        result = store.save_review(alarm_id, request.verdict, request.note, request.source)
+        store.update_alarm_queue_status(alarm_id, "completed")
+        return result
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None
