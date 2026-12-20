@@ -72,7 +72,7 @@ jobs:
   crip-live-smoke:
     name: CRIP read-only smoke
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, linux, x64, crip-internal]
+    runs-on: ubuntu-latest
     environment: CRIP
     permissions:
       contents: read

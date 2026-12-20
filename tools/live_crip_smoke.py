@@ -23,11 +23,23 @@ async def main():
         cameras, algorithms, tasks = await asyncio.gather(
             adapter.cameras(), adapter.algorithms(), adapter.tasks()
         )
-        alarms, total = await adapter.search({"current": 1, "page_size": 1})
+        alarms, total = await adapter.search({"current": 1, "page_size": 10})
+        image_checks = 0
+        for alarm in alarms:
+            if not alarm.image_url:
+                continue
+            image = await adapter.image(alarm.image_url)
+            if len(image) < 4 or not image.startswith(b"\xff\xd8\xff"):
+                raise RuntimeError("CRIP_IMAGE_INVALID")
+            image_checks = 1
+            break
+        if alarms and image_checks == 0:
+            raise RuntimeError("CRIP smoke alarms did not include an image URL")
     print(
         "CRIP smoke passed "
         f"cameras={len(cameras)} algorithms={len(algorithms)} "
-        f"tasks={len(tasks)} alarms_page={len(alarms)} total={total}"
+        f"tasks={len(tasks)} alarms_page={len(alarms)} total={total} "
+        f"image_checks={image_checks}"
     )
 
 
