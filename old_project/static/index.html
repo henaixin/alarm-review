@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CRIP 报警复核</title>
+    <link rel="stylesheet" href="/static/app.css">
+    <script defer src="/static/app.js"></script>
+</head>
+<body>
+<header>
+    <h1>CRIP 报警复核</h1>
+    <span id="status">正在检查平台配置</span>
+    <span id="key-status"></span>
+    <button id="settings">设置 Key</button>
+</header>
+<main>
+    <section class="filters" aria-label="筛选区">
+        <label>开始时间<input id="start" placeholder="YYYY-MM-DD HH:MM:SS"></label>
+        <label>结束时间<input id="end" placeholder="YYYY-MM-DD HH:MM:SS"></label>
+        <label>摄像头<select id="camera"><option value="">全部</option></select></label>
+        <label>算法<select id="algorithm"><option value="">全部</option></select></label>
+        <label>任务<select id="task"><option value="">全部</option></select></label>
+        <span id="option-counts"></span>
+        <label>数量<select id="limit"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label>
+        <button id="fetch">拉取</button>
+    </section>
+    <section class="toolbar">
+        <span id="stats">共 0 条</span>
+        <button id="batch">批量 AI 复核（最多 5 条）</button>
+        <a href="/api/export.csv" download>导出 CSV</a>
+        <span id="message" role="status"></span>
+    </section>
+    <div class="layout">
+        <aside aria-label="报警列表"><ul id="list"></ul></aside>
+        <article id="detail" hidden>
+            <div class="photo"><img id="photo" alt="报警抓拍"><div id="box" hidden></div></div>
+            <p id="meta"></p>
+            <p id="ai" role="status"></p>
+            <button id="single">AI 复核</button>
+            <label for="note">人工备注</label>
+            <textarea id="note" maxlength="2000"></textarea>
+            <button data-verdict="positive">保存正报</button>
+            <button data-verdict="negative">保存误报</button>
+            <button data-verdict="uncertain">保存存疑</button>
+            <details><summary>原始 JSON</summary><pre id="raw"></pre></details>
+        </article>
+    </div>
+</main>
+</body>
+</html>

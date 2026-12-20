@@ -1,0 +1,26 @@
+name: 功能需求
+description: 提出一个新的产品或工程能力
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 说明要解决的问题和预期结果。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 使用可验证的条目描述完成条件。
+      placeholder: "- [ ] ..."
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 约束和影响
+      description: 说明配置、数据、平台接口或 Windows x86 的影响。
