@@ -202,5 +202,3 @@ def _build_analyzer(settings: RuntimeConfig, client, photo_provider):
     typesafe = TypeSafeAdapter(client, settings.typesafe_key, positive=settings.positive,
                                negative=settings.negative)
     return typesafe.analyzer(photo_provider)
-
-

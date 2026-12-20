@@ -16,6 +16,7 @@
     <section class="workbench-grid">
       <aside class="queue panel" aria-label="待复核列表">
         <div class="panel-heading"><h2>待复核</h2><span id="queue-count">0 条</span></div>
+        <p class="muted">批次状态：<span id="batch-status">—</span></p>
         <div id="queue-loading" class="muted">正在加载…</div>
         <ul id="queue" class="queue-list"></ul>
       </aside>
@@ -26,6 +27,7 @@
       </section>
       <aside class="result-panel panel" aria-label="复核结果">
         <div class="panel-heading"><h2>复核结果</h2><span id="analysis-status" class="status">未分析</span></div>
+        <p class="muted">队列状态：<span id="queue-status">—</span></p>
         <div id="ai-result" class="result-card"><strong>AI 结论</strong><p id="ai-summary">尚未运行 AI 分析</p><p id="ai-reason" class="muted"></p></div>
         <label for="review-provider">AI Provider</label>
         <select id="review-provider"><option value="typesafe">TypeSafe</option><option value="alibaba">Alibaba</option></select>

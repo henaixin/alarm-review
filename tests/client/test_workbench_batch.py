@@ -24,3 +24,31 @@ def test_workbench_missing_batch_is_empty(tmp_path, monkeypatch):
         response = client.get("/api/review-workbench", params={"batch_id": "missing"})
     assert response.status_code == 200
     assert response.json() == {"batch_id": None, "items": []}
+
+
+def test_workbench_can_open_requested_alarm(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+    alarm = AlarmRecord.from_crip({"data_id": "direct-1", "alert_type": "烟火"})
+    store.upsert_alarm(alarm)
+    with TestClient(client_app.app) as client:
+        response = client.get("/api/review-workbench", params={"alarm_id": "direct-1"})
+    assert response.status_code == 200
+    assert response.json()["items"][0]["alarm_id"] == "direct-1"
+    assert response.json()["items"][0]["queue_status"] == "not_queued"
+
+
+def test_workbench_finds_alarm_in_older_batch(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+    old_alarm = AlarmRecord.from_crip({"data_id": "old-1", "alert_type": "烟火"})
+    new_alarm = AlarmRecord.from_crip({"data_id": "new-1", "alert_type": "入侵"})
+    old_batch = store.create_batch("旧批次")
+    store.add_to_batch(old_batch, [old_alarm])
+    new_batch = store.create_batch("新批次")
+    store.add_to_batch(new_batch, [new_alarm])
+    with TestClient(client_app.app) as client:
+        response = client.get("/api/review-workbench", params={"alarm_id": "old-1"})
+    data = response.json()
+    assert data["batch_id"] == old_batch
+    assert data["items"][0]["queue_status"] == "failed_final"
