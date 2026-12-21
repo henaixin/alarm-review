@@ -11,7 +11,7 @@
 
 ## 配置
 
-真实密码和 API Key 使用环境变量提供。
+真实密码和 API Key 可使用环境变量提供。当前配置只支持 `ai.providers`，旧配置不会读取或迁移，升级后需要重新配置。
 
 ```yaml
 platform:
@@ -21,13 +21,17 @@ platform:
 
 ai:
   provider: typesafe
-  api_key_env: "TYPESAFE_API_KEY"
+  providers:
+    typesafe:
+      api_key_env: "TYPESAFE_API_KEY"
+      model: "jev-latest"
+      endpoint: "https://api.apikey.fan/v1/systemone"
+    alibaba:
+      api_key_env: "ALIBABA_API_KEY"
+      model: "qwen-vl-max"
+      endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
   positive_threshold: 0.7
   negative_threshold: 0.3
-  alibaba:
-    api_key_env: "ALIBABA_API_KEY"
-    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
-    model: "qwen-vl-max"
 
 storage:
   directory: "%LOCALAPPDATA%/AlarmReview"
@@ -52,9 +56,7 @@ python mcp_entry.py
 - [软件开发设计](docs/software-development-design.md)
 - [内网 Runner 配置](docs/内网Runner配置.md)
 
-将 `ai.provider` 设为 `alibaba` 或设置 `REVIEW_PROVIDER=alibaba` 可启用 Alibaba。
-`ALIBABA_API_KEY`、`ALIBABA_ENDPOINT` 和 `ALIBABA_MODEL` 的环境变量优先于 YAML 配置。
-未选择 provider 时使用 TypeSafe。
+将 `ai.provider` 设为 `alibaba` 可启用 Alibaba。每个 Provider 的 Key、模型和 Endpoint 都配置在对应的 `ai.providers.<name>` 下。
 
 ## 目录约定
 

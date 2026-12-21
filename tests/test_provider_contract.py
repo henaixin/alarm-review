@@ -79,7 +79,7 @@ def test_typesafe_error_summary_is_safe():
 
 
 def test_provider_endpoints_are_read_only_in_connection_page():
-    page = (Path(__file__).parents[1] / "client" / "static" / "index.html").read_text()
+    page = (Path(__file__).parents[1] / "client" / "static" / "index.html").read_text(encoding="utf-8")
 
     assert 'id="config-typesafe-endpoint" readonly' in page
     assert 'id="config-alibaba-endpoint" readonly' in page
