@@ -56,6 +56,13 @@ class RuntimeConfig:
         if self.provider not in {"typesafe", "alibaba"}:
             raise ValueError("Invalid review provider. Expected 'typesafe' or 'alibaba'")
         providers = dict(self.providers)
+        if not providers and self.provider == "alibaba" and (self.alibaba_key or self.alibaba_endpoint or self.alibaba_model):
+            _validate_provider(
+                "alibaba",
+                ProviderConfig(
+                    self.alibaba_key, self.alibaba_model or "qwen-vl-max", self.alibaba_endpoint
+                ),
+            )
         if not providers and (self.typesafe_key or self.alibaba_key):
             providers = {
                 "typesafe": ProviderConfig(self.typesafe_key, "jev-latest", TYPESAFE_ENDPOINT),
@@ -186,8 +193,14 @@ def _secret(mapping: Mapping[str, object], key: str, env_key: str) -> str:
 def _validate_provider(name: str, config: ProviderConfig) -> None:
     if not config.endpoint or any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in config.endpoint):
         raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
-    parsed = urlparse(config.endpoint)
+    try:
+        parsed = urlparse(config.endpoint)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL") from None
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
+    if port is not None and not 1 <= port <= 65535:
         raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
     if name == "alibaba" and config.model not in ALIBABA_MODELS:
         raise ValueError("Invalid Alibaba model")

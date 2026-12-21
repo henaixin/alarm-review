@@ -34,8 +34,9 @@ def test_workbench_page_has_review_controls():
     assert "告警复核工作台" in response.text
     assert 'id="analyze"' in response.text
     assert 'data-verdict="positive"' in response.text
-    assert 'id="review-provider"' in response.text
-    assert 'id="review-endpoint"' in response.text
+    assert 'id="saved-provider"' in response.text
+    assert 'id="review-key"' not in response.text
+    assert 'id="review-endpoint"' not in response.text
 
 
 def test_config_exposes_provider():

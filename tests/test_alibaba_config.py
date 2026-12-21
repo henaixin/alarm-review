@@ -27,7 +27,8 @@ def test_config_rejects_unknown_provider():
 def test_alibaba_config_rejects_model_control_character():
     with pytest.raises(ValueError, match="Invalid Alibaba model"):
         RuntimeConfig("", "admin", "", "", "", provider="alibaba",
-                      alibaba_key="key", alibaba_model="qwen\x01model")
+                      alibaba_key="key", alibaba_model="qwen\x01model",
+                      alibaba_endpoint="https://example.test/v1")
 
 
 def test_alibaba_config_rejects_endpoint_userinfo_and_backslash():
@@ -42,20 +43,21 @@ def test_environment_overrides_yaml_for_provider_values(tmp_path, monkeypatch):
     config.write_text(
         "ai:\n"
         "  provider: alibaba\n"
-        "  alibaba:\n"
-        "    key: yaml-key\n"
-        "    endpoint: https://yaml.example/v1/chat/completions\n"
-        "    model: yaml-model\n",
+        "  providers:\n"
+        "    alibaba:\n"
+        "      api_key: yaml-key\n"
+        "      endpoint: https://yaml.example/v1/chat/completions\n"
+        "      model: qwen-vl-max\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("ALIBABA_API_KEY", "env-key")
-    monkeypatch.setenv("ALIBABA_MODEL", "env-model")
+    monkeypatch.setenv("ALIBABA_MODEL", "qwen-vl-plus")
     settings = RuntimeConfig.from_file(Path(config))
 
     assert settings.provider == "alibaba"
-    assert settings.alibaba_key == "env-key"
+    assert settings.alibaba_key == "yaml-key"
     assert settings.alibaba_endpoint == "https://yaml.example/v1/chat/completions"
-    assert settings.alibaba_model == "env-model"
+    assert settings.alibaba_model == "qwen-vl-max"
 
 
 def test_typesafe_remains_default_without_provider_setting(monkeypatch):

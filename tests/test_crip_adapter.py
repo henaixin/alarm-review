@@ -1,12 +1,12 @@
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 
 import httpx
 
 from alarm_review.crip import CripAdapter, normalize_alarm, stable_alarm_id
-from old_project.config import Config
-from old_project.sm2 import _G
+from alarm_review.sm2 import _G
 
 
 def public_key():
@@ -35,7 +35,9 @@ def test_stable_id_and_normalize_alarm():
 
 
 def test_adapter_login_search_and_options():
-    config = Config(password="secret", fingerprint_key="fingerprint", base="http://crip.test")
+    config = SimpleNamespace(
+        password="secret", fingerprint_key="fingerprint", base="http://crip.test", username="admin"
+    )
 
     def handler(request):
         if request.url.path == "/um/get_public_key":

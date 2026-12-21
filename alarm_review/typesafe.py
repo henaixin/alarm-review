@@ -110,7 +110,7 @@ class TypeSafeAdapter:
         async def analyze(alarm: Any) -> dict[str, Any]:
             photo = await photo_provider(alarm)
             asset_id = str(uuid4())
-            body = {
+            body: dict[str, Any] = {
                 "model": self.model,
                 "state": {"photo": asset_id, "alarm": _description(alarm)},
                 "assets": {asset_id: {"type": "image", "format": "jpg",

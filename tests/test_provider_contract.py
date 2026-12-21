@@ -1,11 +1,12 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
 from alarm_review.domain import AlarmRecord
 from alarm_review.runtime import RuntimeConfig
-from alarm_review.typesafe import TypeSafeAdapter
+from alarm_review.typesafe import TypeSafeAdapter, error_summary
 
 
 def test_runtime_reads_only_provider_map(tmp_path):
@@ -45,6 +46,44 @@ def test_legacy_provider_config_is_unconfigured(tmp_path):
     assert settings.providers == {}
 
 
+def test_provider_switch_does_not_reuse_another_provider_key(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "ai:\n"
+        "  provider: alibaba\n"
+        "  providers:\n"
+        "    typesafe:\n"
+        "      api_key: type-safe-key\n"
+        "      model: jev-latest\n"
+        "      endpoint: https://typesafe.example/v1\n"
+        "    alibaba:\n"
+        "      api_key: ''\n"
+        "      model: qwen-vl-max\n"
+        "      endpoint: https://alibaba.example/v1\n",
+        encoding="utf-8",
+    )
+
+    settings = RuntimeConfig.from_file(config)
+
+    assert settings.provider_config("typesafe").api_key == "type-safe-key"
+    assert settings.provider_config("alibaba").api_key == ""
+    assert settings.provider_config().api_key == ""
+
+
+def test_typesafe_error_summary_is_safe():
+    summary = error_summary(401, {"code": "AUTH_FAILED", "message": "Bearer secret-key"})
+
+    assert summary == "TYPESAFE_HTTP_401_AUTH_FAILED"
+    assert "secret-key" not in summary
+
+
+def test_provider_endpoints_are_read_only_in_connection_page():
+    page = (Path(__file__).parents[1] / "client" / "static" / "index.html").read_text()
+
+    assert 'id="config-typesafe-endpoint" readonly' in page
+    assert 'id="config-alibaba-endpoint" readonly' in page
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("model", "question_ids"),
@@ -69,6 +108,10 @@ async def test_typesafe_questions_follow_model_capability(model, question_ids):
     assert seen["model"] == model
     assert set(seen["questions"]) == question_ids
     assert all(question["type"] != "choice" for question in seen["questions"].values())
+    assert all(
+        question["type"] != "choice" or question.get("criteria")
+        for question in seen["questions"].values()
+    )
 
 
 async def _photo():
