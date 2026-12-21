@@ -183,3 +183,27 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     assert response.status_code == 200
     assert response.json()["providers"]["alibaba"]["endpoint"] == "https://example.test/v1"
     assert response.json()["providers"]["alibaba"]["model"] == "qwen-vl-max"
+
+
+def test_config_save_reports_unconfigured_when_provider_key_is_empty(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    original = {name: getattr(client_app, name) for name in
+                ("config_path", "store", "runtime", "runtime_config", "review_service",
+                 "crip_adapter", "query_service")}
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "reviews.sqlite3"))
+    try:
+        with TestClient(client_app.app) as client:
+            response = client.post("/api/config", json={
+                "base_url": "http://crip.test", "username": "admin", "password": "secret",
+                "provider": "typesafe",
+                "providers": {
+                    "typesafe": {"model": "jev-latest", "endpoint": "https://api.apikey.fan/v1/systemone"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+                },
+            })
+        assert response.status_code == 200
+        assert response.json()["configured"] is False
+    finally:
+        for name, value in original.items():
+            setattr(client_app, name, value)

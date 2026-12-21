@@ -195,13 +195,20 @@ async def get_config():
     }
 
 
+def _configured(settings: RuntimeConfig) -> bool:
+    return bool(
+        settings.base and settings.username and settings.password
+        and settings.provider_config().api_key
+    )
+
+
 @app.post("/api/config")
 async def save_config(values: ConnectionConfig):
     try:
         apply_connection_config(values)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    return {"path": str(config_path()), "configured": True}
+    return {"path": str(config_path()), "configured": _configured(runtime_config)}
 
 
 @app.get("/api/alarms")

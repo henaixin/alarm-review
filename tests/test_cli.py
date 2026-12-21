@@ -15,7 +15,11 @@ def test_doctor_reports_missing_config(tmp_path, monkeypatch, capsys):
 def test_init_config_creates_template(tmp_path, capsys):
     path = tmp_path / "config.yaml"
     assert main(["--init-config", "--config", str(path)]) == 0
-    assert "CRIP_PASSWD" in path.read_text(encoding="utf-8")
+    template = path.read_text(encoding="utf-8")
+    assert "CRIP_PASSWD" in template
+    assert "providers:" in template
+    assert 'api_key_env: "TYPESAFE_API_KEY"' in template
+    assert "  api_key_env:" not in template
     assert "config=created" in capsys.readouterr().out
 
 

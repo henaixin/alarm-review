@@ -25,6 +25,7 @@ def test_static_assets_are_served():
 def test_query_renderer_does_not_interpolate_alarm_fields_as_html():
     source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
     assert "innerHTML" not in source
+    assert "result.detail" in source
 
 
 def test_workbench_page_has_review_controls():

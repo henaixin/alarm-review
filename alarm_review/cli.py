@@ -24,7 +24,16 @@ CONFIG_TEMPLATE = """platform:
   password_env: \"CRIP_PASSWD\"
 
 ai:
-  api_key_env: \"TYPESAFE_API_KEY\"
+  provider: typesafe
+  providers:
+    typesafe:
+      api_key_env: \"TYPESAFE_API_KEY\"
+      model: \"jev-latest\"
+      endpoint: \"https://api.apikey.fan/v1/systemone\"
+    alibaba:
+      api_key_env: \"ALIBABA_API_KEY\"
+      model: \"qwen-vl-max\"
+      endpoint: \"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions\"
   positive_threshold: 0.7
   negative_threshold: 0.3
 
@@ -71,6 +80,8 @@ def main(argv=None) -> int:
                 print("missing=" + ",".join(missing))
                 return 2
             print("credentials=present")
+            print(f"ai_provider={config.provider}")
+            print(f"ai_configured={bool(config.provider_config().api_key)}")
             if args.check_network or args.check_ai:
                 checks = asyncio.run(check_network(config, args.check_network, args.check_ai))
                 for name, result in checks.items():
@@ -134,7 +145,8 @@ async def check_network(config: RuntimeConfig, check_crip: bool, check_ai: bool)
                 checks["crip_network"] = "unreachable"
         if check_ai:
             try:
-                response = await client.get(ENDPOINT)
+                endpoint = config.provider_config().endpoint or ENDPOINT
+                response = await client.get(endpoint)
                 checks["ai_network"] = "reachable" if response.status_code < 600 else "unreachable"
             except httpx.HTTPError:
                 checks["ai_network"] = "unreachable"

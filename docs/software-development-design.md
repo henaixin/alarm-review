@@ -393,13 +393,17 @@ class WritebackAdapter(Protocol):
 ## 9. 配置示例
 
 ```yaml
-review:
+ai:
   provider: typesafe
-  endpoint: https://api.apikey.fan/v1/systemone
-  api_key_env: TYPESAFE_API_KEY
-  endpoint_profile: typesafe_default
-  default_model: jev-latest
-  box_model: jev-1.14.0
+  providers:
+    typesafe:
+      api_key: ''
+      model: jev-latest
+      endpoint: https://api.apikey.fan/v1/systemone
+    alibaba:
+      api_key: ''
+      model: qwen-vl-max
+      endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
   timeout_seconds: 120
   max_retries: 3
   default_policy_id: default

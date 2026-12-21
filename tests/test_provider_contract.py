@@ -73,7 +73,8 @@ def test_provider_switch_does_not_reuse_another_provider_key(tmp_path):
 def test_typesafe_error_summary_is_safe():
     summary = error_summary(401, {"code": "AUTH_FAILED", "message": "Bearer secret-key"})
 
-    assert summary == "TYPESAFE_HTTP_401_AUTH_FAILED"
+    assert summary == "TYPESAFE_HTTP_401"
+    assert "AUTH_FAILED" not in summary
     assert "secret-key" not in summary
 
 

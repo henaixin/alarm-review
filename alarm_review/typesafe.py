@@ -23,14 +23,8 @@ class TypeSafeError(RuntimeError):
 
 
 def error_summary(status_code: int, payload: object = None) -> str:
-    """Return a bounded provider error without echoing credentials or response bodies."""
-    code = ""
-    if isinstance(payload, dict):
-        value = payload.get("code") or payload.get("error")
-        if isinstance(value, str):
-            code = value[:80]
-    suffix = f"_{code}" if code and code.isascii() and code.replace("_", "").isalnum() else ""
-    return f"TYPESAFE_HTTP_{status_code}{suffix}"
+    """Return only a fixed provider and HTTP code, never an upstream string."""
+    return f"TYPESAFE_HTTP_{status_code}"
 
 
 def normalize_photo(photo: bytes) -> bytes:

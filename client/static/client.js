@@ -184,7 +184,10 @@ $('settings-form').onsubmit = async event => {
           model: $('config-alibaba-model').value, endpoint: $('config-alibaba-endpoint').value}
       }
     })});
-  $('config-message').textContent = response.ok ? '已保存，正在连接' : '保存失败';
+  const result = await response.json().catch(() => ({}));
+  $('config-message').textContent = response.ok
+    ? (result.configured ? '已保存，正在连接' : '已保存，但当前 Provider 未配置 Key')
+    : (result.detail || '保存失败');
   if (response.ok) { settingsDialog.close(); state.page = 1; load(true); }
 };
 load(true);
