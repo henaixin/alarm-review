@@ -19,7 +19,7 @@ def test_init_config_creates_template(tmp_path, capsys):
     assert "CRIP_PASSWD" in template
     assert "providers:" in template
     assert 'api_key_env: "TYPESAFE_API_KEY"' in template
-    assert "  api_key_env:" not in template
+    assert "ai:\n  api_key_env:" not in template
     assert "config=created" in capsys.readouterr().out
 
 
