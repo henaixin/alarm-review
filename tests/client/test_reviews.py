@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 import client.app as client_app
 from alarm_review.domain import AlarmRecord
+from alarm_review.runtime import ProviderConfig, RuntimeConfig
 from alarm_review.storage import LocalStore
 
 
@@ -79,7 +80,7 @@ def test_analyze_rejects_invalid_provider_override():
             headers={"X-Review-Provider": "unknown"},
         )
     assert response.status_code == 400
-    assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
+    assert response.json()["detail"] == "PROVIDER_OVERRIDES_DISABLED"
 
 
 def test_analyze_rejects_empty_provider_override():
@@ -89,7 +90,7 @@ def test_analyze_rejects_empty_provider_override():
             headers={"X-Review-Provider": ""},
         )
     assert response.status_code == 400
-    assert response.json()["detail"] == "INVALID_REVIEW_PROVIDER"
+    assert response.json()["detail"] == "PROVIDER_OVERRIDES_DISABLED"
 
 
 def test_analyze_rejects_invalid_alibaba_endpoint_override():
@@ -103,17 +104,26 @@ def test_analyze_rejects_invalid_alibaba_endpoint_override():
             },
         )
     assert response.status_code == 400
-    assert response.json()["detail"] == "INVALID_ALIBABA_CONFIG"
+    assert response.json()["detail"] == "PROVIDER_OVERRIDES_DISABLED"
 
 
 def test_analyze_requires_alibaba_key(tmp_path, monkeypatch):
-    monkeypatch.setattr(client_app, "runtime_config", client_app.runtime_config.with_overrides(provider="alibaba"))
+    monkeypatch.setattr(
+        client_app,
+        "runtime_config",
+        RuntimeConfig(
+            "", "admin", "", "", provider="alibaba",
+            providers={"alibaba": ProviderConfig(
+                "", "qwen-vl-max",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            )},
+        ),
+    )
     monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
     client_app.store.upsert_alarm(AlarmRecord.from_crip({"data_id": "data-3", "url": "/media/a.jpg"}))
     with TestClient(client_app.app) as client:
         response = client.post(
             "/api/alarms/data-3/analyze",
-            headers={"X-Review-Provider": "alibaba"},
         )
     assert response.status_code == 400
     assert response.json()["detail"] == "ALIBABA_KEY_REQUIRED"
@@ -123,7 +133,11 @@ def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_pa
     config = tmp_path / "config.yaml"
     config.write_text(
         "platform:\n  base_url: http://old\n  username: admin\n  password: old-password\n"
-        "ai:\n  api_key: old-typesafe\n  provider: typesafe\n",
+        "ai:\n  provider: typesafe\n  providers:\n"
+        "    typesafe:\n      api_key: old-typesafe\n"
+        "      model: jev-latest\n      endpoint: https://api.apikey.fan/v1/systemone\n"
+        "    alibaba:\n      api_key: ''\n      model: qwen-vl-max\n"
+        "      endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions\n",
         encoding="utf-8",
     )
     original = {name: getattr(client_app, name) for name in
@@ -135,16 +149,16 @@ def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_pa
         with TestClient(client_app.app) as client:
             saved = client.post("/api/config", json={
                 "base_url": "http://new", "username": "admin", "provider": "alibaba",
-                "alibaba_endpoint": "https://example.test/v1", "alibaba_model": "qwen-vl-max",
+                "providers": {"alibaba": {"model": "qwen-vl-max", "endpoint": "https://example.test/v1"}},
             })
             assert saved.status_code == 200
             settings = yaml.safe_load(config.read_text(encoding="utf-8"))
             assert settings["platform"]["password"] == "old-password"
-            assert settings["ai"]["api_key"] == "old-typesafe"
+            assert settings["ai"]["providers"]["typesafe"]["api_key"] == "old-typesafe"
             before = config.read_text(encoding="utf-8")
             rejected = client.post("/api/config", json={
                 "base_url": "http://new", "username": "admin", "provider": "alibaba",
-                "alibaba_endpoint": "ftp://bad host/x",
+                "providers": {"alibaba": {"endpoint": "ftp://bad host/x"}},
             })
             assert rejected.status_code == 422
             assert config.read_text(encoding="utf-8") == before
@@ -157,8 +171,9 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     config = tmp_path / "config.yaml"
     config.write_text(
         "platform:\n  base_url: http://crip\n  username: admin\n  password: pass\n"
-        "ai:\n  provider: alibaba\n  alibaba:\n    key: secret\n"
-        "    endpoint: https://example.test/v1\n    model: qwen-vl-max\n",
+        "ai:\n  provider: alibaba\n  providers:\n"
+        "    alibaba:\n      api_key: secret\n"
+        "      endpoint: https://example.test/v1\n      model: qwen-vl-max\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(client_app, "config_path", lambda: config)
@@ -166,5 +181,29 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     with TestClient(client_app.app) as client:
         response = client.get("/api/config")
     assert response.status_code == 200
-    assert response.json()["alibaba_endpoint"] == "https://example.test/v1"
-    assert response.json()["alibaba_model"] == "qwen-vl-max"
+    assert response.json()["providers"]["alibaba"]["endpoint"] == "https://example.test/v1"
+    assert response.json()["providers"]["alibaba"]["model"] == "qwen-vl-max"
+
+
+def test_config_save_reports_unconfigured_when_provider_key_is_empty(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    original = {name: getattr(client_app, name) for name in
+                ("config_path", "store", "runtime", "runtime_config", "review_service",
+                 "crip_adapter", "query_service")}
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "reviews.sqlite3"))
+    try:
+        with TestClient(client_app.app) as client:
+            response = client.post("/api/config", json={
+                "base_url": "http://crip.test", "username": "admin", "password": "secret",
+                "provider": "typesafe",
+                "providers": {
+                    "typesafe": {"model": "jev-latest", "endpoint": "https://api.apikey.fan/v1/systemone"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+                },
+            })
+        assert response.status_code == 200
+        assert response.json()["configured"] is False
+    finally:
+        for name, value in original.items():
+            setattr(client_app, name, value)

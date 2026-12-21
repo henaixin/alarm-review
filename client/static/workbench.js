@@ -50,9 +50,11 @@ async function load() {
     const configResponse = await fetch('/api/config');
     if (configResponse.ok) {
       const config = await configResponse.json();
-      if (config.provider === 'typesafe' || config.provider === 'alibaba') $('review-provider').value = config.provider;
-      $('review-endpoint').value = config.alibaba_endpoint || '';
-      $('review-model').value = config.alibaba_model || '';
+      const provider = config.provider;
+      const saved = config.providers?.[provider];
+      $('saved-provider').textContent = saved?.configured
+        ? 'Provider：' + provider + ' · 模型：' + saved.model
+        : 'Provider：未配置';
     }
     const params = new URLSearchParams(window.location.search);
     const response = await fetch('/api/review-workbench?' + params);
@@ -73,17 +75,7 @@ async function analyze() {
   if (!state.current) return;
   state.current.ai_status = 'running';
   select(state.current);
-  const provider = $('review-provider').value;
-  const headers = {'X-Review-Provider': provider};
-  const key = $('review-key').value;
-  const endpoint = $('review-endpoint').value;
-  const model = $('review-model').value;
-  if (provider === 'alibaba') {
-    if (key) headers['X-Alibaba-Key'] = key;
-    if (endpoint) headers['X-Alibaba-Endpoint'] = endpoint;
-    if (model) headers['X-Alibaba-Model'] = model;
-  } else if (key) headers['X-TypeSafe-Key'] = key;
-  const response = await fetch('/api/alarms/' + encodeURIComponent(state.current.alarm_id) + '/analyze', {method: 'POST', headers});
+  const response = await fetch('/api/alarms/' + encodeURIComponent(state.current.alarm_id) + '/analyze', {method: 'POST'});
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     state.current.ai_status = 'failed';

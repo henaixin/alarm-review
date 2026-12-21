@@ -78,15 +78,18 @@ class ReviewRequest(BaseModel):
     alarm: dict | None = None
 
 
+class ProviderInput(BaseModel):
+    api_key: str = Field(default="", max_length=1000)
+    model: str = Field(default="", max_length=200)
+    endpoint: str = Field(default="", max_length=1000)
+
+
 class ConnectionConfig(BaseModel):
     base_url: str = Field(min_length=1, max_length=500)
     username: str = Field(default="admin", max_length=200)
     password: str = Field(default="", max_length=500)
-    typesafe_key: str = Field(default="", max_length=1000)
     provider: Literal["typesafe", "alibaba"] | None = None
-    alibaba_key: str = Field(default="", max_length=1000)
-    alibaba_endpoint: str = Field(default="", max_length=1000)
-    alibaba_model: str = Field(default="", max_length=200)
+    providers: dict[Literal["typesafe", "alibaba"], ProviderInput] = Field(default_factory=dict)
 
 
 def config_path() -> Path:
@@ -107,20 +110,21 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     if values.password:
         platform["password"] = values.password
     payload["platform"] = platform
-    ai = {**(payload.get("ai") or {})}
-    if values.typesafe_key:
-        ai["api_key"] = values.typesafe_key
-    if values.provider is not None:
-        ai["provider"] = values.provider
-    if values.alibaba_key or values.alibaba_endpoint or values.alibaba_model:
-        alibaba = {**(ai.get("alibaba") or {})}
-        if values.alibaba_key:
-            alibaba["key"] = values.alibaba_key
-        if values.alibaba_endpoint:
-            alibaba["endpoint"] = values.alibaba_endpoint
-        if values.alibaba_model:
-            alibaba["model"] = values.alibaba_model
-        ai["alibaba"] = alibaba
+    ai = {"provider": values.provider or (payload.get("ai") or {}).get("provider", "typesafe")}
+    existing = (payload.get("ai") or {}).get("providers") or {}
+    providers = {}
+    for name in ("typesafe", "alibaba"):
+        submitted = values.providers.get(name)
+        saved = existing.get(name) if isinstance(existing, dict) else {}
+        saved = saved if isinstance(saved, dict) else {}
+        if submitted is None:
+            submitted = ProviderInput()
+        providers[name] = {
+            "api_key": submitted.api_key or str(saved.get("api_key") or ""),
+            "model": submitted.model or str(saved.get("model") or ("jev-latest" if name == "typesafe" else "qwen-vl-max")),
+            "endpoint": submitted.endpoint or str(saved.get("endpoint") or ("https://api.apikey.fan/v1/systemone" if name == "typesafe" else "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")),
+        }
+    ai["providers"] = providers
     payload["ai"] = ai
     payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}
     temporary_path = path.with_name(f".{path.name}.tmp")
@@ -173,15 +177,29 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
-    active_key = runtime_config.alibaba_key if runtime_config.provider == "alibaba" else runtime_config.typesafe_key
+    active_key = runtime_config.provider_config().api_key
+    provider_values = {
+        name: {
+            "model": config.model,
+            "endpoint": config.endpoint,
+            "configured": bool(config.api_key),
+        }
+        for name, config in runtime_config.providers.items()
+    }
     return {
         "path": str(config_path()),
         "configured": bool(runtime_config.base and runtime_config.username and
                             runtime_config.password and active_key),
         "provider": runtime_config.provider,
-        "alibaba_endpoint": runtime_config.alibaba_endpoint,
-        "alibaba_model": runtime_config.alibaba_model,
+        "providers": provider_values,
     }
+
+
+def _configured(settings: RuntimeConfig) -> bool:
+    return bool(
+        settings.base and settings.username and settings.password
+        and settings.provider_config().api_key
+    )
 
 
 @app.post("/api/config")
@@ -190,7 +208,7 @@ async def save_config(values: ConnectionConfig):
         apply_connection_config(values)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    return {"path": str(config_path()), "configured": True}
+    return {"path": str(config_path()), "configured": _configured(runtime_config)}
 
 
 @app.get("/api/alarms")
@@ -417,23 +435,16 @@ async def get_alarm(alarm_id: str):
 
 @app.post("/api/alarms/{alarm_id}/analyze")
 async def analyze_alarm(alarm_id: str, request: Request):
-    provider_header = request.headers.get("X-Review-Provider")
-    if provider_header == "":
-        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
-    provider = provider_header or runtime_config.provider
-    if provider is not None and provider not in {"typesafe", "alibaba"}:
-        raise HTTPException(status_code=400, detail="INVALID_REVIEW_PROVIDER")
-    key_header = request.headers.get("X-Alibaba-Key" if provider == "alibaba" else "X-TypeSafe-Key")
-    key = key_header or None
-    endpoint = request.headers.get("X-Alibaba-Endpoint") if provider == "alibaba" else None
-    model = request.headers.get("X-Alibaba-Model") if provider == "alibaba" else None
+    blocked_headers = {name.lower() for name in request.headers} & {
+        "x-review-provider", "x-typesafe-key", "x-alibaba-key",
+        "x-alibaba-endpoint", "x-alibaba-model",
+    }
+    if blocked_headers:
+        raise HTTPException(status_code=400, detail="PROVIDER_OVERRIDES_DISABLED")
+    provider = runtime_config.provider
     try:
         service = review_service
-        if any(value is not None for value in (request.headers.get("X-Review-Provider"), key_header, endpoint, model)):
-            settings = runtime_config.with_overrides(provider=provider, key=key,
-                                                      endpoint=endpoint, model=model)
-            service = create_runtime(settings, client=runtime.client).review
-        active_key = key or (runtime_config.alibaba_key if provider == "alibaba" else runtime_config.typesafe_key)
+        active_key = runtime_config.provider_config(provider).api_key
         if not active_key:
             if provider == "alibaba":
                 raise HTTPException(status_code=400, detail="ALIBABA_KEY_REQUIRED")

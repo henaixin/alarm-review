@@ -15,6 +15,7 @@ PROMPT = (
     "box 使用 left、top、right、bottom 的 0 到 1 归一化坐标。"
 )
 VALID_VERDICTS = {"positive", "negative", "uncertain"}
+ALIBABA_MODELS = ("qwen-vl-max", "qwen-vl-plus", "qwen-vl-max-latest")
 
 
 def _invalid() -> None:

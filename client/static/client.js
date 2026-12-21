@@ -159,6 +159,15 @@ $('settings').onclick = async () => {
   const response = await fetch('/api/config');
   const data = await response.json();
   $('config-provider').value = data.provider || 'typesafe';
+  const providers = data.providers || {};
+  for (const [name, ids] of Object.entries({
+    typesafe: ['config-typesafe-model', 'config-typesafe-endpoint'],
+    alibaba: ['config-alibaba-model', 'config-alibaba-endpoint']
+  })) {
+    const provider = providers[name] || {};
+    $(ids[0]).value = provider.model || $(ids[0]).value;
+    $(ids[1]).value = provider.endpoint || $(ids[1]).value;
+  }
   $('config-message').textContent = data.configured ? '已配置，可更新连接' : '尚未配置连接';
   settingsDialog.showModal();
 };
@@ -167,12 +176,18 @@ $('settings-form').onsubmit = async event => {
   const response = await fetch('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       base_url: $('config-url').value, username: $('config-user').value,
-      password: $('config-password').value, typesafe_key: $('config-key').value,
-      provider: $('config-provider').value, alibaba_key: $('config-alibaba-key').value,
-      alibaba_endpoint: $('config-alibaba-endpoint').value,
-      alibaba_model: $('config-alibaba-model').value
+      password: $('config-password').value, provider: $('config-provider').value,
+      providers: {
+        typesafe: {api_key: $('config-typesafe-key').value,
+          model: $('config-typesafe-model').value, endpoint: $('config-typesafe-endpoint').value},
+        alibaba: {api_key: $('config-alibaba-key').value,
+          model: $('config-alibaba-model').value, endpoint: $('config-alibaba-endpoint').value}
+      }
     })});
-  $('config-message').textContent = response.ok ? '已保存，正在连接' : '保存失败';
+  const result = await response.json().catch(() => ({}));
+  $('config-message').textContent = response.ok
+    ? (result.configured ? '已保存，正在连接' : '已保存，但当前 Provider 未配置 Key')
+    : (result.detail || '保存失败');
   if (response.ok) { settingsDialog.close(); state.page = 1; load(true); }
 };
 load(true);

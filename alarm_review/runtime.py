@@ -1,20 +1,31 @@
-"""Runtime assembly for the local client application."""
-
+"""Runtime assembly and the single supported AI provider configuration model."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 from urllib.parse import urlparse
 
 import httpx
 import yaml
 
-from .alibaba import AlibabaAdapter
+from .alibaba import ALIBABA_MODELS, AlibabaAdapter
 from .crip import CripAdapter, CripError
 from .review import ReviewService
 from .storage import LocalStore
-from .typesafe import TypeSafeAdapter
+from .typesafe import ENDPOINT as TYPESAFE_ENDPOINT, MODELS as TYPESAFE_MODELS, TypeSafeAdapter
+
+
+def _default_alibaba_endpoint() -> str:
+    return "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    api_key: str = ""
+    model: str = ""
+    endpoint: str = ""
 
 
 @dataclass(frozen=True)
@@ -30,156 +41,171 @@ class RuntimeConfig:
     username: str
     password: str
     fingerprint_key: str
-    typesafe_key: str
+    # These aliases keep old Python callers constructible. Configuration files use providers only.
+    typesafe_key: str = ""
     provider: str = "typesafe"
     alibaba_key: str = ""
-    alibaba_endpoint: str = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
-    alibaba_model: str = "qwen-vl-max"
+    alibaba_endpoint: str = ""
+    alibaba_model: str = ""
     positive: float = 0.7
     negative: float = 0.3
     database: Path = Path(".data/reviews.sqlite3")
+    providers: Mapping[str, ProviderConfig] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.provider not in {"typesafe", "alibaba"}:
             raise ValueError("Invalid review provider. Expected 'typesafe' or 'alibaba'")
-        if self.provider == "alibaba":
-            _validate_alibaba(self.alibaba_endpoint, self.alibaba_model)
+        providers = dict(self.providers)
+        if not providers and self.provider == "alibaba" and (self.alibaba_key or self.alibaba_endpoint or self.alibaba_model):
+            _validate_provider(
+                "alibaba",
+                ProviderConfig(
+                    self.alibaba_key, self.alibaba_model or "qwen-vl-max", self.alibaba_endpoint
+                ),
+            )
+        if not providers and (self.typesafe_key or self.alibaba_key):
+            providers = {
+                "typesafe": ProviderConfig(self.typesafe_key, "jev-latest", TYPESAFE_ENDPOINT),
+                "alibaba": ProviderConfig(
+                    self.alibaba_key, self.alibaba_model or "qwen-vl-max",
+                    self.alibaba_endpoint or _default_alibaba_endpoint(),
+                ),
+            }
+        object.__setattr__(self, "providers", providers)
+        for name, config in providers.items():
+            if name not in {"typesafe", "alibaba"}:
+                raise ValueError(f"Invalid review provider: {name}")
+            _validate_provider(name, config)
+        if not 0 <= self.negative < self.positive <= 1:
+            raise ValueError("Invalid TypeSafe thresholds")
 
-    def with_overrides(self, *, provider: str | None = None, key: str | None = None,
-                       endpoint: str | None = None, model: str | None = None) -> RuntimeConfig:
-        values = {"provider": provider or self.provider}
-        if key is not None:
-            values["alibaba_key" if values["provider"] == "alibaba" else "typesafe_key"] = key
-        if endpoint is not None:
-            values["alibaba_endpoint"] = endpoint
-        if model is not None:
-            values["alibaba_model"] = model
-        return replace(self, **values)
+    def provider_config(self, name: str | None = None) -> ProviderConfig:
+        return self.providers.get(name or self.provider, ProviderConfig())
+
+    def with_overrides(self, **_unused):
+        raise ValueError("Provider overrides are disabled. Save provider configuration first")
 
     @classmethod
-    def from_file(cls, path: str | Path) -> RuntimeConfig:
+    def from_file(cls, path: str | Path) -> "RuntimeConfig":
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         platform = raw.get("platform") or {}
         ai = raw.get("ai") or {}
         storage = raw.get("storage") or {}
-        def secret(value, env_name):
-            return str(value) if value else os.getenv(str(env_name), "")
+        provider_values = ai.get("providers")
+        providers: dict[str, ProviderConfig] = {}
+        if isinstance(provider_values, dict):
+            for name in ("typesafe", "alibaba"):
+                value = provider_values.get(name)
+                if isinstance(value, dict):
+                    providers[name] = ProviderConfig(
+                        _secret(value, "api_key", "api_key_env"),
+                        str(value.get("model") or _default_model(name)),
+                        str(value.get("endpoint") or _default_endpoint(name)),
+                    )
+        selected = os.getenv("REVIEW_PROVIDER") or str(ai.get("provider") or "typesafe")
         database = storage.get("database")
         if database:
-            database = Path(os.path.expandvars(str(database)))
+            database_path = Path(os.path.expandvars(str(database)))
         else:
             directory = storage.get("directory") or os.getenv("LOCALAPPDATA")
-            database = Path(os.path.expandvars(str(directory))) / "reviews.sqlite3" if directory else Path(".data/reviews.sqlite3")
-        alibaba = raw.get("alibaba") or ai.get("alibaba") or {}
-        provider = _setting(os.getenv("REVIEW_PROVIDER"), ai.get("provider", raw.get("provider")), "typesafe")
-        alibaba_key = alibaba.get("key", ai.get("alibaba_key"))
-        alibaba_key_env = alibaba.get("api_key_env", "ALIBABA_API_KEY")
+            database_path = (Path(os.path.expandvars(str(directory))) / "reviews.sqlite3"
+                             if directory else Path(".data/reviews.sqlite3"))
+        typesafe = providers.get("typesafe", ProviderConfig())
+        alibaba = providers.get("alibaba", ProviderConfig())
         return cls(
-            str(platform.get("base_url") or ""),
-            str(platform.get("username") or "admin"),
-            secret(platform.get("password"), platform.get("password_env", "CRIP_PASSWORD")),
+            str(platform.get("base_url") or ""), str(platform.get("username") or "admin"),
+            _secret(platform, "password", "password_env"),
             str(platform.get("fingerprint") or os.getenv("CRIP_FINGERPRINT", "7E#2p9!kLmNqR$sT&vWxYz@2024")),
-            _secret_setting(ai.get("api_key"), ai.get("api_key_env", "TYPESAFE_API_KEY")),
-            provider,
-            _secret_setting(alibaba_key, alibaba_key_env),
-            _setting(os.getenv("ALIBABA_ENDPOINT"), alibaba.get("endpoint"),
-                     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"),
-            _setting(os.getenv("ALIBABA_MODEL"), alibaba.get("model"), "qwen-vl-max"),
-            float(ai.get("positive_threshold", "0.7")),
-            float(ai.get("negative_threshold", "0.3")),
-            database,
+            typesafe.api_key, selected, alibaba.api_key, alibaba.endpoint, alibaba.model,
+            float(ai.get("positive_threshold", "0.7")), float(ai.get("negative_threshold", "0.3")),
+            database_path, providers,
         )
 
     @classmethod
-    def from_env(cls) -> RuntimeConfig:
+    def from_env(cls) -> "RuntimeConfig":
+        providers = {
+            "typesafe": ProviderConfig(
+                os.getenv("TYPESAFE_API_KEY", ""), os.getenv("TYPESAFE_MODEL", "jev-latest"),
+                os.getenv("TYPESAFE_ENDPOINT", TYPESAFE_ENDPOINT),
+            ),
+            "alibaba": ProviderConfig(
+                os.getenv("ALIBABA_API_KEY", ""), os.getenv("ALIBABA_MODEL", "qwen-vl-max"),
+                os.getenv("ALIBABA_ENDPOINT", _default_alibaba_endpoint()),
+            ),
+        }
+        selected = os.getenv("REVIEW_PROVIDER", "typesafe")
+        active = providers.get(selected, ProviderConfig())
         return cls(
             os.getenv("CRIP_URL", os.getenv("CRIP_BASE_URL", "")),
             os.getenv("CRIP_USER", os.getenv("CRIP_USERNAME", "admin")),
             os.getenv("CRIP_PASSWD", os.getenv("CRIP_PASSWORD", "")),
             os.getenv("CRIP_FINGERPRINT", "7E#2p9!kLmNqR$sT&vWxYz@2024"),
-            os.getenv("TYPESAFE_API_KEY", ""),
-            os.getenv("REVIEW_PROVIDER", "typesafe"),
-            os.getenv("ALIBABA_API_KEY", ""),
-            os.getenv("ALIBABA_ENDPOINT", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"),
-            os.getenv("ALIBABA_MODEL", "qwen-vl-max"),
+            active.api_key, selected, providers["alibaba"].api_key,
+            providers["alibaba"].endpoint, providers["alibaba"].model,
             float(os.getenv("TYPESAFE_POSITIVE_THRESHOLD", "0.7")),
             float(os.getenv("TYPESAFE_NEGATIVE_THRESHOLD", "0.3")),
             Path(os.getenv("ALARM_REVIEW_DATABASE", str(Path(os.getenv("LOCALAPPDATA", ".data")) / "AlarmReview" / "reviews.sqlite3"))),
+            providers,
         )
 
 
 def from_environment(store: LocalStore) -> Runtime | None:
-    """Build the configured runtime without making a network request."""
-    base = os.getenv("CRIP_URL")
-    username = os.getenv("CRIP_USER")
-    password = os.getenv("CRIP_PASSWD")
-    provider = os.getenv("REVIEW_PROVIDER", "typesafe")
-    api_key = os.getenv("ALIBABA_API_KEY" if provider == "alibaba" else "TYPESAFE_API_KEY")
-    if not all((base, username, password, api_key)):
-        return None
-
-    class Config:
-        pass
-
-    config = Config()
-    config.base = base
-    config.username = username
-    config.password = password
-    config.fingerprint_key = os.getenv("CRIP_FINGERPRINT", "")
-    client = httpx.AsyncClient(timeout=30, trust_env=False)
-    crip = CripAdapter(config, client)
     settings = RuntimeConfig.from_env()
-    analyzer = _build_analyzer(settings, client, _photo_provider(crip))
-    review = ReviewService(store, analyzer)
-    return Runtime(crip=crip, review=review, client=client)
+    active = settings.provider_config()
+    if not all((settings.base, settings.username, settings.password, active.api_key)):
+        return None
+    client = httpx.AsyncClient(timeout=30, trust_env=False)
+    platform = type("PlatformConfig", (), {})()
+    platform.base, platform.username = settings.base, settings.username
+    platform.password, platform.fingerprint_key = settings.password, settings.fingerprint_key
+    crip = CripAdapter(platform, client)
+    return Runtime(crip, ReviewService(store, _build_analyzer(settings, client, _photo_provider(crip))), client)
 
 
 def create_runtime(config: RuntimeConfig | None = None, *, client=None, analyzer=None) -> Runtime:
     settings = config or RuntimeConfig.from_env()
-    if client is None:
-        client = httpx.AsyncClient(timeout=30, trust_env=False)
-    class Config:
-        pass
-    platform = Config()
-    platform.base = settings.base
-    platform.username = settings.username
-    platform.password = settings.password
-    platform.fingerprint_key = settings.fingerprint_key
+    client = client or httpx.AsyncClient(timeout=30, trust_env=False)
+    platform = type("PlatformConfig", (), {})()
+    platform.base, platform.username = settings.base, settings.username
+    platform.password, platform.fingerprint_key = settings.password, settings.fingerprint_key
     crip = CripAdapter(platform, client)
     store = LocalStore(settings.database)
-    if analyzer is None:
-        analyzer = _build_analyzer(settings, client, _photo_provider(crip))
-    return Runtime(crip=crip, review=ReviewService(store, analyzer), client=client)
+    analyzer = analyzer if analyzer is not None else _build_analyzer(settings, client, _photo_provider(crip))
+    return Runtime(crip, ReviewService(store, analyzer), client)
 
 
-def _setting(environment: str | None, configured: object, default: str) -> str:
-    if environment is not None:
-        return environment
+def _default_model(name: str) -> str:
+    return "jev-latest" if name == "typesafe" else "qwen-vl-max"
+
+
+def _default_endpoint(name: str) -> str:
+    return TYPESAFE_ENDPOINT if name == "typesafe" else _default_alibaba_endpoint()
+
+
+def _secret(mapping: Mapping[str, object], key: str, env_key: str) -> str:
+    configured = mapping.get(key)
     if configured not in (None, ""):
         return str(configured)
-    return default
+    env_name = mapping.get(env_key)
+    return os.getenv(str(env_name), "") if env_name else ""
 
 
-def _secret_setting(configured: object, environment_name: str) -> str:
-    return _setting(os.getenv(environment_name), configured, "")
-
-
-def _validate_alibaba(endpoint: str, model: str) -> None:
-    if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in endpoint):
-        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
-    if "\\" in endpoint:
-        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
+def _validate_provider(name: str, config: ProviderConfig) -> None:
+    if not config.endpoint or any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in config.endpoint):
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
     try:
-        parsed = urlparse(endpoint)
+        parsed = urlparse(config.endpoint)
         port = parsed.port
     except ValueError:
-        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL") from None
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL") from None
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
-        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError("Invalid Alibaba endpoint. Expected an http(s) URL")
-    if not model.strip() or any(ord(character) < 0x20 or ord(character) == 0x7F for character in model):
-        raise ValueError("Invalid Alibaba model. It must not be empty")
+        raise ValueError(f"Invalid {name.title()} endpoint. Expected an http(s) URL")
+    if name == "alibaba" and config.model not in ALIBABA_MODELS:
+        raise ValueError("Invalid Alibaba model")
+    if name == "typesafe" and config.model not in TYPESAFE_MODELS:
+        raise ValueError("Invalid TypeSafe model")
 
 
 def _photo_provider(crip: CripAdapter):
@@ -187,18 +213,16 @@ def _photo_provider(crip: CripAdapter):
         if not alarm.image_url:
             raise CripError("CRIP_IMAGE_URL_INVALID")
         return await crip.image(alarm.image_url)
-
     return fetch
 
 
 def _build_analyzer(settings: RuntimeConfig, client, photo_provider):
-    if settings.provider == "alibaba":
-        if not settings.alibaba_key:
-            return None
-        return AlibabaAdapter(client, settings.alibaba_key, settings.alibaba_endpoint,
-                              settings.alibaba_model).analyzer(photo_provider)
-    if not settings.typesafe_key:
+    config = settings.provider_config()
+    if not config.api_key:
         return None
-    typesafe = TypeSafeAdapter(client, settings.typesafe_key, positive=settings.positive,
-                               negative=settings.negative)
-    return typesafe.analyzer(photo_provider)
+    if settings.provider == "alibaba":
+        return AlibabaAdapter(client, config.api_key, config.endpoint, config.model).analyzer(photo_provider)
+    return TypeSafeAdapter(
+        client, config.api_key, endpoint=config.endpoint, model=config.model,
+        positive=settings.positive, negative=settings.negative,
+    ).analyzer(photo_provider)

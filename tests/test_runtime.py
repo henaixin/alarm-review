@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from alarm_review.domain import AlarmRecord
-from alarm_review.runtime import RuntimeConfig, create_runtime, from_environment
+from alarm_review.runtime import ProviderConfig, RuntimeConfig, create_runtime, from_environment
 from alarm_review.storage import LocalStore
 
 
@@ -61,7 +61,11 @@ async def test_runtime_fetches_photo_from_alarm_image_url(tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         settings = RuntimeConfig(
             "http://crip.test", "admin", "secret", "fingerprint", "",
-            provider="alibaba", alibaba_key="key", database=tmp_path / "review.sqlite3",
+            provider="alibaba", database=tmp_path / "review.sqlite3",
+            providers={"alibaba": ProviderConfig(
+                "key", "qwen-vl-max",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            )},
         )
         runtime = create_runtime(settings, client=client)
         runtime.crip.token = "token"

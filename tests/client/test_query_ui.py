@@ -25,6 +25,7 @@ def test_static_assets_are_served():
 def test_query_renderer_does_not_interpolate_alarm_fields_as_html():
     source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
     assert "innerHTML" not in source
+    assert "result.detail" in source
 
 
 def test_workbench_page_has_review_controls():
@@ -34,8 +35,9 @@ def test_workbench_page_has_review_controls():
     assert "告警复核工作台" in response.text
     assert 'id="analyze"' in response.text
     assert 'data-verdict="positive"' in response.text
-    assert 'id="review-provider"' in response.text
-    assert 'id="review-endpoint"' in response.text
+    assert 'id="saved-provider"' in response.text
+    assert 'id="review-key"' not in response.text
+    assert 'id="review-endpoint"' not in response.text
 
 
 def test_config_exposes_provider():
