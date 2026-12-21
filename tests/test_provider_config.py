@@ -4,6 +4,7 @@ import json
 import httpx
 
 from config import DEFAULT_ENDPOINTS, Config, ProviderSettings
+from crip import UpstreamError
 from typesafe import questions_for
 
 
@@ -70,3 +71,23 @@ def test_alibaba_request_uses_saved_provider_endpoint():
     assert seen["model"] == "qwen-vl-max"
     assert seen["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg")
     assert result["verdict"] == "positive"
+
+
+def test_typesafe_error_does_not_echo_upstream_secret():
+    from typesafe import analyze
+
+    async def run():
+        def handler(request):
+            return httpx.Response(400, json={"error": "TS_SECRET_111"})
+
+        provider = ProviderSettings("TS_SECRET_111", "jev-latest", "https://typesafe.test")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            try:
+                await analyze(client, Config(), provider, b"image", "alarm")
+            except UpstreamError as error:
+                return str(error)
+        raise AssertionError("analyze should reject the upstream error")
+
+    error = asyncio.run(run())
+    assert error == "TYPESAFE_HTTP_400"
+    assert "TS_SECRET_111" not in error

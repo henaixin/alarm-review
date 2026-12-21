@@ -155,10 +155,30 @@ def test_provider_config_masks_key_and_saves_selected_provider(web, tmp_path, mo
     assert saved.json()["providers"]["alibaba"]["api_key"] == "********"
 
 
+def test_provider_config_rejects_empty_new_key(web):
+    response = web.put(
+        "/api/config",
+        json={
+            "provider": "alibaba",
+            "providers": {
+                "alibaba": {
+                    "api_key": "",
+                    "model": "qwen-vl-max",
+                    "endpoint": DEFAULT_ENDPOINTS["alibaba"],
+                }
+            },
+        },
+    )
+    assert response.status_code == 422
+    assert "API Key" in response.json()["detail"]
+    assert "alibaba" not in demo.config.providers
+
+
 def test_page(web):
     page = web.get("/")
     assert page.status_code == 200
     assert all(marker in page.text for marker in ("筛选区", "报警列表", 'id="box"'))
+    assert 'id="provider-endpoint" type="url" readonly' in page.text
 
 
 def test_options(web):

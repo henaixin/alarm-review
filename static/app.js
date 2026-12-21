@@ -9,7 +9,8 @@ async function api(url, method = 'GET', body, headers = {}) {
     const response = await fetch(url, {method, headers, body: JSON.stringify(body)});
     const data = await response.json();
     if (!response.ok) {
-        const error = data.error || data.detail?.error || data.detail;
+        const error = data.error || data.detail?.error || data.detail ||
+            (data.provider && data.code && `${data.provider} ${data.code}: ${data.summary}`);
         throw Error(error === 'PROVIDER_NOT_CONFIGURED' ? '请先在连接配置中保存 Provider' :
             typeof error === 'string' ? error : '请求参数无效');
     }
@@ -83,14 +84,14 @@ async function load() {
     $('status').textContent = '平台已连接';
 }
 
-async function run(action) {
+async function run(action, messageId = 'message') {
     if (busy) return;
     busy = true;
     $('message').textContent = '';
     try {
         await action();
     } catch (error) {
-        $('message').textContent = error.message;
+        $(messageId).textContent = error.message;
     } finally {
         busy = false;
     }
@@ -173,7 +174,7 @@ $('save-config').onclick = () => run(async () => {
     renderProviderForm();
     keyStatus();
     $('config-message').textContent = '已保存';
-});
+}, 'config-message');
 run(async () => {
     const health = await api('/api/health');
     await loadProviderConfig();

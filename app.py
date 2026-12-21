@@ -129,6 +129,8 @@ async def update_config(update: ConfigUpdate):
         api_key = values.api_key
         if api_key == "********":
             api_key = previous.api_key if previous else ""
+        if not api_key:
+            raise HTTPException(422, f"{name} API Key is required")
         providers[name] = ProviderSettings(
             api_key=api_key, model=values.model, endpoint=values.endpoint
         )
