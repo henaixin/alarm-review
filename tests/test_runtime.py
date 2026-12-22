@@ -64,7 +64,7 @@ async def test_runtime_fetches_photo_from_alarm_image_url(tmp_path):
             provider="alibaba", database=tmp_path / "review.sqlite3",
             providers={"alibaba": ProviderConfig(
                 "key", "qwen-vl-max",
-                "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions",
+                "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
             )},
         )
         runtime = create_runtime(settings, client=client)

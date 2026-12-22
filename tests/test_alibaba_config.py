@@ -75,7 +75,7 @@ def test_alibaba_uses_qwen_default_endpoint(tmp_path):
     settings = RuntimeConfig.from_file(config)
 
     assert settings.provider_config().endpoint == (
-        "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"
+        "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
     )
 
 

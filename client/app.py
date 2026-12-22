@@ -121,7 +121,7 @@ def apply_connection_config(values: ConnectionConfig) -> None:
             submitted = ProviderInput()
         provider = {
             "model": submitted.model or str(saved.get("model") or ("jev-latest" if name == "typesafe" else "qwen-vl-max")),
-            "endpoint": submitted.endpoint or str(saved.get("endpoint") or ("https://api.apikey.fan/v1/systemone" if name == "typesafe" else "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions")),
+            "endpoint": submitted.endpoint or str(saved.get("endpoint") or ("https://api.apikey.fan/v1/systemone" if name == "typesafe" else "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions")),
         }
         if submitted.api_key:
             provider["api_key"] = submitted.api_key

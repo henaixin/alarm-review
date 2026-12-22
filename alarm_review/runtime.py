@@ -18,7 +18,7 @@ from .typesafe import ENDPOINT as TYPESAFE_ENDPOINT, MODELS as TYPESAFE_MODELS, 
 
 
 def _default_alibaba_endpoint() -> str:
-    return "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"
+    return "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
 
 
 @dataclass(frozen=True)

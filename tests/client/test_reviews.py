@@ -115,7 +115,7 @@ def test_analyze_requires_alibaba_key(tmp_path, monkeypatch):
             "", "admin", "", "", provider="alibaba",
             providers={"alibaba": ProviderConfig(
                 "", "qwen-vl-max",
-                "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions",
+                "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
             )},
         ),
     )
@@ -137,7 +137,7 @@ def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_pa
         "    typesafe:\n      api_key: old-typesafe\n"
         "      model: jev-latest\n      endpoint: https://api.apikey.fan/v1/systemone\n"
         "    alibaba:\n      api_key: ''\n      model: qwen-vl-max\n"
-        "      endpoint: https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions\n",
+        "      endpoint: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions\n",
         encoding="utf-8",
     )
     original = {name: getattr(client_app, name) for name in
@@ -193,7 +193,7 @@ def test_config_save_preserves_api_key_env(tmp_path, monkeypatch):
         "    typesafe:\n      api_key_env: TYPESAFE_API_KEY\n"
         "      model: jev-latest\n      endpoint: https://api.apikey.fan/v1/systemone\n"
         "    alibaba:\n      api_key: ''\n      model: qwen-vl-max\n"
-        "      endpoint: https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions\n",
+        "      endpoint: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("TYPESAFE_API_KEY", "typesafe-env-key")
@@ -208,7 +208,7 @@ def test_config_save_preserves_api_key_env(tmp_path, monkeypatch):
                 "base_url": "http://crip", "username": "admin", "provider": "typesafe",
                 "providers": {
                     "typesafe": {"model": "jev-1.14.0", "endpoint": "https://api.apikey.fan/v1/systemone"},
-                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"},
                 },
             })
         assert response.status_code == 200
@@ -238,7 +238,7 @@ def test_config_save_reports_unconfigured_when_provider_key_is_empty(tmp_path, m
                 "provider": "typesafe",
                 "providers": {
                     "typesafe": {"model": "jev-latest", "endpoint": "https://api.apikey.fan/v1/systemone"},
-                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"},
                 },
             })
         assert response.status_code == 200
