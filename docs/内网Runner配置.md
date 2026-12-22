@@ -28,4 +28,4 @@ Runner 在线后，在 GitHub Actions 手动运行 `CI`，选择 `workflow_dispa
 
 ## 离线测试
 
-普通 Pull Request 不依赖 CRIP self-hosted runner。Windows x86 smoke 使用 `[self-hosted, Windows, X64]` runner，并通过 32 位 Python 架构检查。
+普通 Pull Request 不依赖 CRIP self-hosted runner。Windows x86 smoke 使用 GitHub-hosted `windows-2022` runner，并通过 32 位 Python 架构检查。Release workflow 只在 tag push 时使用受保护的 `[self-hosted, Windows, X64]` runner。
