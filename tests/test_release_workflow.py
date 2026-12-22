@@ -9,7 +9,7 @@ def test_release_workflow_only_publishes_zip_and_checksums():
     assert "installer-output" not in workflow
     assert "AlarmReview-${{ github.ref_name }}-win32.zip" in workflow
     assert "SHA256SUMS.txt" in workflow
-    assert settings["jobs"]["windows-x86-package"]["runs-on"] == ["self-hosted", "Windows", "X64"]
+    assert settings["jobs"]["windows-x86-package"]["runs-on"] == "windows-2022"
 
 
 def test_ci_windows_smoke_uses_github_hosted_runner():
