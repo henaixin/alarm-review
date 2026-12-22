@@ -1,0 +1,19 @@
+name: 工程任务
+description: 记录可独立交付的开发、测试或文档任务
+title: "[Task] "
+labels:
+  - task
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: 任务范围
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      placeholder: "- [ ] ..."
+    validations:
+      required: true

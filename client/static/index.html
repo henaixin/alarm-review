@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CRIP 告警复核</title>
+  <link rel="stylesheet" href="/static/client.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div><p class="eyebrow">CRIP · ALARM REVIEW</p><h1>告警查询与选择</h1></div>
+      <span class="connection"><i></i> 本地客户端 <button id="settings">连接配置</button></span>
+    </header>
+    <section class="filters" aria-label="告警筛选">
+      <label>开始时间<input id="start-date" type="datetime-local"></label>
+      <label>结束时间<input id="end-date" type="datetime-local"></label>
+      <label>摄像头<select id="camera"><option value="">全部摄像头</option><option value="cam-1">展厅右</option><option value="cam-2">仓库入口</option></select></label>
+      <label>算法<select id="algorithm"><option value="">全部算法</option><option value="alg-1">人员入侵识别</option><option value="alg-2">烟火识别</option></select></label>
+      <label>任务<select id="task"><option value="">全部任务</option><option value="task-1">默认任务</option></select></label>
+      <label>告警类型<select id="alert-type"><option value="">全部类型</option><option>人员入侵识别</option><option>烟火识别</option></select></label>
+      <label>平台等级<select id="degree"><option value="">全部等级</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+      <label>处理状态<select id="handle-status"><option value="">全部状态</option><option value="0">未处理</option><option value="1">已处理</option></select></label>
+      <label>归档状态<select id="archived"><option value="">全部</option><option value="0">未归档</option><option value="1">已归档</option></select></label>
+      <label>人工状态<select id="human-review"><option value="">全部状态</option><option value="pending">待复核</option><option value="completed">已完成</option></select></label>
+      <button id="search" class="primary">查询</button>
+    </section>
+    <section class="toolbar"><span id="summary">正在加载…</span><span id="selected">已选择 0 条</span><button id="select-page">全选当前页</button><button id="clear-selection">清空选择</button><button id="batch" class="primary" disabled>加入复核批次</button></section>
+    <nav class="pagination" aria-label="告警分页"><button id="previous-page">上一页</button><span id="page-status">第 1 页</span><button id="next-page">下一页</button></nav>
+    <section id="loading" class="state">正在加载告警…</section>
+    <section id="empty" class="state" hidden>没有符合条件的告警</section>
+    <section id="error" class="state error" hidden>查询失败，请检查本地服务或 CRIP 连接</section>
+    <div id="table-wrap" class="table-wrap" hidden>
+      <table><thead><tr><th><input id="select-all" type="checkbox" aria-label="全选"></th><th>时间</th><th>摄像头</th><th>算法</th><th>告警类型</th><th>平台状态</th><th>本地状态</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+  </main>
+  <dialog id="settings-dialog">
+    <form method="dialog" id="settings-form">
+      <h2>连接配置</h2>
+      <label>CRIP 地址<input id="config-url" required placeholder="http://172.19.11.152:8081"></label>
+      <label>用户名<input id="config-user" value="admin"></label>
+      <label>密码<input id="config-password" type="password"></label>
+      <label>Provider<select id="config-provider"><option value="typesafe">TypeSafe</option><option value="alibaba">Alibaba</option></select></label>
+      <fieldset><legend>TypeSafe</legend>
+        <label>API Key<input id="config-typesafe-key" type="password"></label>
+        <label>Model<select id="config-typesafe-model"><option>jev-latest</option><option>jev-1.14.0</option><option>jev-1.13.0</option></select></label>
+        <label>Endpoint<input id="config-typesafe-endpoint" readonly value="https://api.apikey.fan/v1/systemone"></label>
+      </fieldset>
+      <fieldset><legend>Alibaba</legend>
+        <label>API Key<input id="config-alibaba-key" type="password"></label>
+        <label>Model<select id="config-alibaba-model"><option>qwen-vl-max</option><option>qwen-vl-plus</option><option>qwen-vl-max-latest</option></select></label>
+        <label>Endpoint<input id="config-alibaba-endpoint" readonly value="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"></label>
+      </fieldset>
+      <p id="config-message" role="status"></p>
+      <button value="cancel">取消</button><button id="save-config" class="primary" value="default">保存并连接</button>
+    </form>
+  </dialog>
+  <dialog id="detail-dialog"><article><h2 id="detail-title">告警详情</h2><p id="detail-meta"></p><img id="detail-image" alt="告警抓拍图片" hidden><p id="detail-image-error" class="error" hidden>图片加载失败，请检查 CRIP 图片地址和连接。</p><p><a id="detail-workbench" href="/workbench">打开复核工作台</a></p><button id="detail-close">关闭</button></article></dialog>
+  <script src="/static/client.js"></script>
+</body>
+</html>

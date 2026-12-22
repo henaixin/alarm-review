@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>告警复核工作台</title>
+  <link rel="stylesheet" href="/static/workbench.css">
+</head>
+<body>
+  <main class="workbench">
+    <header class="workbench-header">
+      <div><p class="eyebrow">CRIP · REVIEW WORKBENCH</p><h1>告警复核工作台</h1></div>
+      <a href="/">返回查询</a>
+    </header>
+    <div id="workbench-error" class="notice error" hidden>无法加载告警，请返回查询页重试。</div>
+    <section class="workbench-grid">
+      <aside class="queue panel" aria-label="待复核列表">
+        <div class="panel-heading"><h2>待复核</h2><span id="queue-count">0 条</span></div>
+        <p class="muted">批次状态：<span id="batch-status">—</span></p>
+        <div id="queue-loading" class="muted">正在加载…</div>
+        <ul id="queue" class="queue-list"></ul>
+      </aside>
+      <section class="image-panel panel" aria-label="告警图片">
+        <div class="panel-heading"><h2 id="alarm-title">选择告警</h2><span id="alarm-time"></span></div>
+        <div class="image-stage"><img id="alarm-image" alt="告警图片" hidden><div id="no-image" class="muted">暂无图片</div><div id="target-box" hidden></div></div>
+        <dl class="metadata"><div><dt>摄像头</dt><dd id="camera-name">—</dd></div><div><dt>算法</dt><dd id="algorithm-name">—</dd></div><div><dt>告警类型</dt><dd id="alert-type">—</dd></div></dl>
+      </section>
+      <aside class="result-panel panel" aria-label="复核结果">
+        <div class="panel-heading"><h2>复核结果</h2><span id="analysis-status" class="status">未分析</span></div>
+        <p class="muted">队列状态：<span id="queue-status">—</span></p>
+        <div id="ai-result" class="result-card"><strong>AI 结论</strong><p id="ai-summary">尚未运行 AI 分析</p><p id="ai-reason" class="muted"></p></div>
+        <p id="saved-provider" class="muted">Provider：未配置</p>
+        <button id="analyze" class="primary action" disabled>运行 AI 分析</button>
+        <label class="note-label" for="review-note">人工备注</label>
+        <textarea id="review-note" maxlength="2000" placeholder="记录复核依据"></textarea>
+        <div class="verdict-actions"><button data-verdict="positive">正报</button><button data-verdict="negative">误报</button><button data-verdict="uncertain">存疑</button></div>
+        <p id="save-status" class="muted" role="status"></p>
+      </aside>
+    </section>
+  </main>
+  <script src="/static/workbench.js"></script>
+</body>
+</html>
