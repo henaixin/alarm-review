@@ -29,7 +29,7 @@ ai:
     alibaba:
       api_key_env: "ALIBABA_API_KEY"
       model: "qwen-vl-max"
-      endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+      endpoint: "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
   positive_threshold: 0.7
   negative_threshold: 0.3
 
