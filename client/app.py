@@ -119,11 +119,19 @@ def apply_connection_config(values: ConnectionConfig) -> None:
         saved = saved if isinstance(saved, dict) else {}
         if submitted is None:
             submitted = ProviderInput()
-        providers[name] = {
-            "api_key": submitted.api_key or str(saved.get("api_key") or ""),
+        provider = {
             "model": submitted.model or str(saved.get("model") or ("jev-latest" if name == "typesafe" else "qwen-vl-max")),
-            "endpoint": submitted.endpoint or str(saved.get("endpoint") or ("https://api.apikey.fan/v1/systemone" if name == "typesafe" else "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")),
+            "endpoint": submitted.endpoint or str(saved.get("endpoint") or ("https://api.apikey.fan/v1/systemone" if name == "typesafe" else "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions")),
         }
+        if submitted.api_key:
+            provider["api_key"] = submitted.api_key
+        elif saved.get("api_key"):
+            provider["api_key"] = str(saved["api_key"])
+        elif saved.get("api_key_env"):
+            provider["api_key_env"] = str(saved["api_key_env"])
+        else:
+            provider["api_key"] = ""
+        providers[name] = provider
     ai["providers"] = providers
     payload["ai"] = ai
     payload["storage"] = {**(payload.get("storage") or {}), "database": str(store.path)}

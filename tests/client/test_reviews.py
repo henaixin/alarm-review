@@ -115,7 +115,7 @@ def test_analyze_requires_alibaba_key(tmp_path, monkeypatch):
             "", "admin", "", "", provider="alibaba",
             providers={"alibaba": ProviderConfig(
                 "", "qwen-vl-max",
-                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+                "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions",
             )},
         ),
     )
@@ -137,7 +137,7 @@ def test_config_save_preserves_blank_secrets_and_rejects_invalid_endpoint(tmp_pa
         "    typesafe:\n      api_key: old-typesafe\n"
         "      model: jev-latest\n      endpoint: https://api.apikey.fan/v1/systemone\n"
         "    alibaba:\n      api_key: ''\n      model: qwen-vl-max\n"
-        "      endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions\n",
+        "      endpoint: https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions\n",
         encoding="utf-8",
     )
     original = {name: getattr(client_app, name) for name in
@@ -185,6 +185,45 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     assert response.json()["providers"]["alibaba"]["model"] == "qwen-vl-max"
 
 
+def test_config_save_preserves_api_key_env(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "platform:\n  base_url: http://crip\n  username: admin\n  password: pass\n"
+        "ai:\n  provider: typesafe\n  providers:\n"
+        "    typesafe:\n      api_key_env: TYPESAFE_API_KEY\n"
+        "      model: jev-latest\n      endpoint: https://api.apikey.fan/v1/systemone\n"
+        "    alibaba:\n      api_key: ''\n      model: qwen-vl-max\n"
+        "      endpoint: https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TYPESAFE_API_KEY", "typesafe-env-key")
+    original = {name: getattr(client_app, name) for name in
+                ("config_path", "store", "runtime", "runtime_config", "review_service",
+                 "crip_adapter", "query_service")}
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    try:
+        with TestClient(client_app.app) as client:
+            response = client.post("/api/config", json={
+                "base_url": "http://crip", "username": "admin", "provider": "typesafe",
+                "providers": {
+                    "typesafe": {"model": "jev-1.14.0", "endpoint": "https://api.apikey.fan/v1/systemone"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"},
+                },
+            })
+        assert response.status_code == 200
+        assert response.json()["configured"] is True
+        saved = yaml.safe_load(config.read_text(encoding="utf-8"))
+        typesafe = saved["ai"]["providers"]["typesafe"]
+        assert typesafe["api_key_env"] == "TYPESAFE_API_KEY"
+        assert "api_key" not in typesafe
+        assert typesafe["model"] == "jev-1.14.0"
+        assert RuntimeConfig.from_file(config).provider_config().api_key == "typesafe-env-key"
+    finally:
+        for name, value in original.items():
+            setattr(client_app, name, value)
+
+
 def test_config_save_reports_unconfigured_when_provider_key_is_empty(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     original = {name: getattr(client_app, name) for name in
@@ -199,7 +238,7 @@ def test_config_save_reports_unconfigured_when_provider_key_is_empty(tmp_path, m
                 "provider": "typesafe",
                 "providers": {
                     "typesafe": {"model": "jev-latest", "endpoint": "https://api.apikey.fan/v1/systemone"},
-                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+                    "alibaba": {"model": "qwen-vl-max", "endpoint": "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"},
                 },
             })
         assert response.status_code == 200

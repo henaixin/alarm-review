@@ -16,3 +16,4 @@ def test_spec_includes_user_facing_assets():
     assert '"client/static"' in spec
     assert '"docs"' in spec
     assert '"config.example.yaml"' in spec
+    assert "exclude_binaries=True" in spec

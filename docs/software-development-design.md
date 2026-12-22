@@ -397,13 +397,13 @@ ai:
   provider: typesafe
   providers:
     typesafe:
-      api_key: ''
+      api_key_env: TYPESAFE_API_KEY
       model: jev-latest
       endpoint: https://api.apikey.fan/v1/systemone
     alibaba:
-      api_key: ''
+      api_key_env: ALIBABA_API_KEY
       model: qwen-vl-max
-      endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+      endpoint: https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions
   timeout_seconds: 120
   max_retries: 3
   default_policy_id: default

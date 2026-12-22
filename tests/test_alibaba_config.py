@@ -60,6 +60,25 @@ def test_environment_overrides_yaml_for_provider_values(tmp_path, monkeypatch):
     assert settings.alibaba_model == "qwen-vl-max"
 
 
+def test_alibaba_uses_qwen_default_endpoint(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "ai:\n"
+        "  provider: alibaba\n"
+        "  providers:\n"
+        "    alibaba:\n"
+        "      api_key: key\n"
+        "      model: qwen-vl-max\n",
+        encoding="utf-8",
+    )
+
+    settings = RuntimeConfig.from_file(config)
+
+    assert settings.provider_config().endpoint == (
+        "https://cn-beijing.maas.qianwenai.com/compatible-mode/v1/chat/completions"
+    )
+
+
 def test_typesafe_remains_default_without_provider_setting(monkeypatch):
     monkeypatch.delenv("REVIEW_PROVIDER", raising=False)
     settings = RuntimeConfig.from_env()

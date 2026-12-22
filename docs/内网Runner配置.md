@@ -28,4 +28,4 @@ Runner 在线后，在 GitHub Actions 手动运行 `CI`，选择 `workflow_dispa
 
 ## 离线测试
 
-普通 Pull Request 不依赖 self-hosted runner。Linux quality 和 Windows x86 smoke 仍然使用 GitHub-hosted runner，并且只执行 mock 测试。
+普通 Pull Request 不依赖 CRIP self-hosted runner。Windows x86 smoke 使用 `[self-hosted, Windows, X64]` runner，并通过 32 位 Python 架构检查。
