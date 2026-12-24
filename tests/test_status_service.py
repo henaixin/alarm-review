@@ -132,3 +132,36 @@ async def test_failed_review_sync_can_retry_without_losing_review(tmp_path):
         "/gq/log/handle",
         {"snowflake_id_list": ["review-retry"], "handle_status": 2},
     )
+
+
+@pytest.mark.anyio
+async def test_switching_verdict_back_resynchronizes_the_current_state(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        crip = CripAdapter(Config(), client)
+        crip.token = "token"
+        store = LocalStore(tmp_path / "review.sqlite3")
+        alarm = AlarmRecord.from_crip({"data_id": "review-switch"})
+        store.upsert_alarm(alarm)
+        service = StatusService(crip, store)
+
+        for verdict in ("positive", "negative", "positive"):
+            store.save_review(alarm.alarm_id, verdict)
+            await service.sync_review(alarm, verdict)
+
+    assert [path for path, _ in calls] == [
+        "/gq/log/archived", "/gq/log/handle",
+        "/gq/log/handle",
+        "/gq/log/handle",
+    ]
+    assert calls[-1] == (
+        "/gq/log/handle",
+        {"snowflake_id_list": ["review-switch"], "handle_status": 1},
+    )
+    assert store.get_review(alarm.alarm_id)["verdict"] == "positive"
+    assert store.get_review_sync(alarm.alarm_id)["status"] == "synced"

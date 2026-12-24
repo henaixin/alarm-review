@@ -95,6 +95,7 @@ class LocalStore:
                 verdict TEXT NOT NULL CHECK (verdict IN ('positive', 'negative', 'uncertain')),
                 note TEXT NOT NULL DEFAULT '',
                 source TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS review_syncs (
@@ -119,6 +120,9 @@ class LocalStore:
             db.execute("ALTER TABLE review_items ADD COLUMN next_attempt_at TEXT")
         if "claimed_at" not in columns:
             db.execute("ALTER TABLE review_items ADD COLUMN claimed_at TEXT")
+        review_columns = {row["name"] for row in db.execute("PRAGMA table_info(human_reviews)")}
+        if "revision" not in review_columns:
+            db.execute("ALTER TABLE human_reviews ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
         batch_columns = {row["name"] for row in db.execute("PRAGMA table_info(review_batches)")}
         if "filters_json" not in batch_columns:
             db.execute("ALTER TABLE review_batches ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'")
@@ -170,6 +174,32 @@ class LocalStore:
         if not payload.get("data_id"):
             payload["data_id"] = str(alarm_id)
         return AlarmRecord.from_crip(payload)
+
+    def update_alarm_platform_status(
+        self,
+        alarm_id: str,
+        *,
+        archived: int | None = None,
+        handle_status: int | None = None,
+    ) -> None:
+        if archived is None and handle_status is None:
+            return
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            row = db.execute(
+                "SELECT alarm_json FROM alarms WHERE alarm_id=?", (str(alarm_id),)
+            ).fetchone()
+            if row is None:
+                return
+            payload = json.loads(row["alarm_json"])
+            if archived is not None:
+                payload["archived"] = archived
+            if handle_status is not None:
+                payload["handle_status"] = handle_status
+            db.execute(
+                "UPDATE alarms SET alarm_json=?, updated_at=? WHERE alarm_id=?",
+                (json.dumps(payload, ensure_ascii=False), timestamp, str(alarm_id)),
+            )
 
     def save_analysis_job(self, alarm_id: str, status: str, result: dict | None = None,
                           error: str | None = None, job_id: str | None = None) -> str:
@@ -625,17 +655,29 @@ class LocalStore:
         if verdict not in {"positive", "negative", "uncertain"}:
             raise ValueError("invalid review verdict")
         timestamp = _now()
-        sync_key = self.review_sync_key(alarm_id, verdict)
         sync_status = "not_required" if verdict == "uncertain" else "pending"
         with closing(self.connect()) as db, db:
             if db.execute("SELECT 1 FROM alarms WHERE alarm_id=?", (alarm_id,)).fetchone() is None:
                 raise KeyError(alarm_id)
+            previous = db.execute(
+                "SELECT verdict, revision FROM human_reviews WHERE alarm_id=?", (alarm_id,)
+            ).fetchone()
+            revision = int(previous["revision"]) if previous else 0
+            if previous is None or previous["verdict"] != verdict:
+                revision = int(db.execute(
+                    "SELECT COUNT(*) AS count FROM review_syncs "
+                    "WHERE alarm_id=? AND verdict=?",
+                    (alarm_id, verdict),
+                ).fetchone()["count"]) + 1
+            sync_key = self.review_sync_key(alarm_id, verdict, revision)
             db.execute(
-                """INSERT INTO human_reviews (alarm_id, verdict, note, source, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO human_reviews
+                (alarm_id, verdict, note, source, revision, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(alarm_id) DO UPDATE SET verdict=excluded.verdict,
-                note=excluded.note, source=excluded.source, updated_at=excluded.updated_at""",
-                (alarm_id, verdict, note, source, timestamp),
+                note=excluded.note, source=excluded.source, revision=excluded.revision,
+                updated_at=excluded.updated_at""",
+                (alarm_id, verdict, note, source, revision, timestamp),
             )
             db.execute(
                 """INSERT INTO audit_events
@@ -661,34 +703,43 @@ class LocalStore:
         return dict(row) if row else None
 
     @staticmethod
-    def review_sync_key(alarm_id: str, verdict: str) -> str:
-        value = f"alarm-review:crip-status:{alarm_id}:{verdict}".encode("utf-8")
+    def review_sync_key(alarm_id: str, verdict: str, revision: int = 0) -> str:
+        suffix = f":{revision}" if revision > 1 else ""
+        value = f"alarm-review:crip-status:{alarm_id}:{verdict}{suffix}".encode("utf-8")
         return hashlib.sha256(value).hexdigest()
 
     def get_review_sync(self, alarm_id: str, verdict: str | None = None) -> dict | None:
         with closing(self.connect()) as db:
-            if verdict is None:
-                review = db.execute(
-                    "SELECT verdict FROM human_reviews WHERE alarm_id=?", (alarm_id,)
-                ).fetchone()
-                verdict = str(review["verdict"]) if review else None
+            review = db.execute(
+                "SELECT verdict, revision FROM human_reviews WHERE alarm_id=?", (alarm_id,)
+            ).fetchone()
+            if verdict is None and review is not None:
+                verdict = str(review["verdict"])
             if verdict is None:
                 row = db.execute(
                     "SELECT * FROM review_syncs WHERE alarm_id=? "
                     "ORDER BY updated_at DESC LIMIT 1", (alarm_id,)
                 ).fetchone()
-            else:
+            elif review is not None and review["verdict"] == verdict:
                 row = db.execute(
                     "SELECT * FROM review_syncs WHERE sync_key=?",
-                    (self.review_sync_key(alarm_id, verdict),),
+                    (self.review_sync_key(alarm_id, verdict, int(review["revision"])),),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT * FROM review_syncs WHERE alarm_id=? AND verdict=? "
+                    "ORDER BY updated_at DESC LIMIT 1",
+                    (alarm_id, verdict),
                 ).fetchone()
         return dict(row) if row else None
 
-    def prepare_review_sync(self, alarm_id: str, verdict: str) -> dict:
+    def prepare_review_sync(
+        self, alarm_id: str, verdict: str, sync_key: str | None = None
+    ) -> dict:
         if verdict not in {"positive", "negative", "uncertain"}:
             raise ValueError("invalid review verdict")
         timestamp = _now()
-        sync_key = self.review_sync_key(alarm_id, verdict)
+        sync_key = sync_key or self.review_sync_key(alarm_id, verdict)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM alarms WHERE alarm_id=?", (alarm_id,)).fetchone() is None:

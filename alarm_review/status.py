@@ -43,15 +43,22 @@ class StatusService:
                 "status": "failed",
                 "error": "INVALID_REVIEW_VERDICT",
             }
-        sync = self.store.prepare_review_sync(alarm.alarm_id, verdict)
+        current_alarm = self.store.get_alarm(alarm.alarm_id) or alarm
+        current_sync = self.store.get_review_sync(alarm.alarm_id, verdict)
+        sync = self.store.prepare_review_sync(
+            alarm.alarm_id,
+            verdict,
+            current_sync["sync_key"] if current_sync else None,
+        )
         should_sync = sync.pop("_should_sync", False)
         if not should_sync:
             return sync
         handle_status = {"positive": 1, "negative": 2}[verdict]
+        archived = 1 if current_alarm.archived != 1 else None
         try:
             result = await self.update(
-                alarm,
-                archived=1,
+                current_alarm,
+                archived=archived,
                 handle_status=handle_status,
                 source="agent",
                 idempotency_key=sync["sync_key"],
@@ -64,5 +71,8 @@ class StatusService:
             return self.store.mark_review_sync_failure(sync["sync_key"], error)
         self.store.audit(
             "platform_status_sync", alarm.alarm_id, "review", {"verdict": verdict, **result}
+        )
+        self.store.update_alarm_platform_status(
+            alarm.alarm_id, archived=archived, handle_status=handle_status
         )
         return self.store.mark_review_sync_success(sync["sync_key"])
