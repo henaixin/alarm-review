@@ -28,6 +28,30 @@ def test_batch_persists_selected_alarms(tmp_path):
     assert batch[1] == ["9"]
 
 
+def test_batch_persists_threshold_snapshot(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch(
+        "阈值批次", positive_threshold=0.9, negative_threshold=0.4
+    )
+
+    batch = store.get_batch(batch_id)
+
+    assert batch[0].positive_threshold == 0.9
+    assert batch[0].negative_threshold == 0.4
+
+
+def test_batch_threshold_snapshot_is_unchanged_when_items_are_added(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch(
+        "固定阈值批次", positive_threshold=0.9, negative_threshold=0.4
+    )
+    store.add_to_batch(batch_id, [AlarmRecord.from_crip({"data_id": "snapshot-1"})])
+
+    batch = store.get_batch(batch_id)
+
+    assert (batch[0].positive_threshold, batch[0].negative_threshold) == (0.9, 0.4)
+
+
 def test_batch_add_excludes_duplicates_from_other_open_batches(tmp_path):
     store = LocalStore(tmp_path / "review.sqlite3")
     alarm = AlarmRecord.from_crip({"data_id": "shared"})

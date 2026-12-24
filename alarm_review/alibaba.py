@@ -8,6 +8,7 @@ from typing import Any
 
 from .crip import CripError
 from .openai_compatible import OpenAICompatibleAdapter
+from .typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD, validate_thresholds
 
 PROMPT = (
     "结合报警描述和图片完成复核，只返回 JSON。格式必须是 "
@@ -60,7 +61,12 @@ def _box(value: Any) -> dict[str, float] | None:
     return box
 
 
-def parse_result(payload: dict[str, Any]) -> dict[str, Any]:
+def parse_result(
+    payload: dict[str, Any],
+    positive: float = DEFAULT_POSITIVE_THRESHOLD,
+    negative: float = DEFAULT_NEGATIVE_THRESHOLD,
+) -> dict[str, Any]:
+    positive, negative = validate_thresholds(positive, negative)
     result = _content(payload)
     if result.get("verdict") not in VALID_VERDICTS:
         _invalid()
@@ -70,11 +76,22 @@ def parse_result(payload: dict[str, Any]) -> dict[str, Any]:
     if "box" not in result:
         _invalid()
     box = _box(result["box"])
+    confidence = float(confidence)
+    if result["verdict"] == "uncertain":
+        target_score = None
+        verdict = "uncertain"
+    else:
+        target_score = confidence if result["verdict"] == "positive" else 1 - confidence
+        verdict = (
+            "positive" if target_score >= positive
+            else "negative" if target_score <= negative else "uncertain"
+        )
     return {
-        "verdict": result["verdict"],
-        "confidence": float(confidence),
+        "verdict": verdict,
+        "confidence": confidence,
+        "target_score": target_score,
         "box": box,
-        "box_used": result["verdict"] == "positive" and box is not None,
+        "box_used": verdict == "positive" and box is not None,
         "raw": payload,
     }
 
@@ -82,6 +99,12 @@ def parse_result(payload: dict[str, Any]) -> dict[str, Any]:
 class AlibabaAdapter(OpenAICompatibleAdapter):
     http_error_prefix = "ALIBABA_HTTP"
     invalid_response_code = "ALIBABA_RESPONSE_INVALID"
+
+    def __init__(self, client, key: str, endpoint: str, model: str,
+                 positive: float = DEFAULT_POSITIVE_THRESHOLD,
+                 negative: float = DEFAULT_NEGATIVE_THRESHOLD):
+        super().__init__(client, key, endpoint, model)
+        self.positive, self.negative = validate_thresholds(positive, negative)
 
     def build_body(self, photo: bytes, alarm: str) -> dict[str, Any]:
         return {
@@ -99,4 +122,4 @@ class AlibabaAdapter(OpenAICompatibleAdapter):
         }
 
     def parse_response(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return parse_result(payload)
+        return parse_result(payload, self.positive, self.negative)

@@ -22,6 +22,31 @@ def test_parse_result_accepts_json_and_discards_invalid_box():
     assert not result["box_used"]
 
 
+@pytest.mark.parametrize(
+    ("verdict", "confidence", "expected"),
+    [("positive", 0.8, "positive"), ("negative", 0.3, "negative"),
+     ("positive", 0.75, "uncertain")],
+)
+def test_parse_result_applies_review_thresholds(verdict, confidence, expected):
+    payload = {"choices": [{"message": {"content": json.dumps({
+        "verdict": verdict, "confidence": confidence, "box": None,
+    })}}]}
+
+    assert parse_result(payload)["verdict"] == expected
+
+
+@pytest.mark.parametrize("confidence", [0.9, 0.5, 0.25, 0.1])
+def test_parse_result_preserves_explicit_uncertain_verdict(confidence):
+    payload = {"choices": [{"message": {"content": json.dumps({
+        "verdict": "uncertain", "confidence": confidence, "box": None,
+    })}}]}
+
+    result = parse_result(payload)
+
+    assert result["verdict"] == "uncertain"
+    assert result["target_score"] is None
+
+
 @pytest.mark.parametrize("content", ["{}", "not json", '{"verdict":"bad","confidence":0.5}'])
 def test_parse_result_rejects_invalid_response(content):
     with pytest.raises(CripError, match="ALIBABA_RESPONSE_INVALID"):

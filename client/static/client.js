@@ -287,6 +287,8 @@ $('settings').onclick = async () => {
   const response = await fetch('/api/config');
   const data = await response.json();
   $('config-provider').value = data.provider || 'typesafe';
+  $('config-positive-threshold').value = data.positive_threshold ?? 0.8;
+  $('config-negative-threshold').value = data.negative_threshold ?? 0.7;
   const providers = data.providers || {};
   for (const [name, ids] of Object.entries({
     typesafe: ['config-typesafe-model', 'config-typesafe-endpoint'],
@@ -305,6 +307,8 @@ $('settings-form').onsubmit = async event => {
     body: JSON.stringify({
       base_url: $('config-url').value, username: $('config-user').value,
       password: $('config-password').value, provider: $('config-provider').value,
+      positive_threshold: Number($('config-positive-threshold').value),
+      negative_threshold: Number($('config-negative-threshold').value),
       providers: {
         typesafe: {api_key: $('config-typesafe-key').value,
           model: $('config-typesafe-model').value, endpoint: $('config-typesafe-endpoint').value},

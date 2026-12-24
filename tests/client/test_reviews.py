@@ -171,7 +171,7 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     config = tmp_path / "config.yaml"
     config.write_text(
         "platform:\n  base_url: http://crip\n  username: admin\n  password: pass\n"
-        "ai:\n  provider: alibaba\n  providers:\n"
+        "ai:\n  provider: alibaba\n  positive_threshold: 0.9\n  negative_threshold: 0.4\n  providers:\n"
         "    alibaba:\n      api_key: secret\n"
         "      endpoint: https://example.test/v1\n      model: qwen-vl-max\n",
         encoding="utf-8",
@@ -183,6 +183,36 @@ def test_config_read_returns_saved_alibaba_endpoint_and_model(tmp_path, monkeypa
     assert response.status_code == 200
     assert response.json()["providers"]["alibaba"]["endpoint"] == "https://example.test/v1"
     assert response.json()["providers"]["alibaba"]["model"] == "qwen-vl-max"
+    assert response.json()["positive_threshold"] == 0.9
+    assert response.json()["negative_threshold"] == 0.4
+
+
+def test_config_save_persists_thresholds_and_reopens_them(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    original = {
+        name: getattr(client_app, name)
+        for name in ("config_path", "store", "runtime", "runtime_config", "review_service",
+                     "crip_adapter", "query_service")
+    }
+    monkeypatch.setattr(client_app, "config_path", lambda: config)
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "reviews.sqlite3"))
+    try:
+        with TestClient(client_app.app) as client:
+            saved = client.post("/api/config", json={
+                "base_url": "http://crip",
+                "username": "admin",
+                "password": "pass",
+                "provider": "typesafe",
+                "positive_threshold": 0.9,
+                "negative_threshold": 0.4,
+            })
+
+        assert saved.status_code == 200
+        settings = RuntimeConfig.from_file(config)
+        assert (settings.positive, settings.negative) == (0.9, 0.4)
+    finally:
+        for name, value in original.items():
+            setattr(client_app, name, value)
 
 
 def test_config_save_preserves_api_key_env(tmp_path, monkeypatch):

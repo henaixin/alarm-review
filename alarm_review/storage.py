@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .domain import AlarmRecord, ReviewBatch
+from .typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD, validate_thresholds
 
 
 def _now() -> str:
@@ -53,7 +54,9 @@ class LocalStore:
                 added_count INTEGER NOT NULL DEFAULT 0,
                 excluded_count INTEGER NOT NULL DEFAULT 0,
                 excluded_json TEXT NOT NULL DEFAULT '[]',
-                truncated INTEGER NOT NULL DEFAULT 0
+                truncated INTEGER NOT NULL DEFAULT 0,
+                positive_threshold REAL NOT NULL DEFAULT 0.8,
+                negative_threshold REAL NOT NULL DEFAULT 0.7
             );
             CREATE TABLE IF NOT EXISTS review_items (
                 batch_id TEXT NOT NULL REFERENCES review_batches(batch_id) ON DELETE CASCADE,
@@ -113,6 +116,14 @@ class LocalStore:
             db.execute("ALTER TABLE review_batches ADD COLUMN excluded_json TEXT NOT NULL DEFAULT '[]'")
         if "truncated" not in batch_columns:
             db.execute("ALTER TABLE review_batches ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0")
+        if "positive_threshold" not in batch_columns:
+            db.execute(
+                "ALTER TABLE review_batches ADD COLUMN positive_threshold REAL NOT NULL DEFAULT 0.8"
+            )
+        if "negative_threshold" not in batch_columns:
+            db.execute(
+                "ALTER TABLE review_batches ADD COLUMN negative_threshold REAL NOT NULL DEFAULT 0.7"
+            )
 
     def upsert_alarm(self, alarm: AlarmRecord) -> str:
         timestamp = _now()
@@ -174,16 +185,30 @@ class LocalStore:
         result["result"] = json.loads(result.pop("result_json")) if result["result_json"] else None
         return result
 
-    def create_batch(self, name: str, batch_id: str | None = None) -> str:
+    def create_batch(
+        self,
+        name: str,
+        batch_id: str | None = None,
+        *,
+        positive_threshold: float = DEFAULT_POSITIVE_THRESHOLD,
+        negative_threshold: float = DEFAULT_NEGATIVE_THRESHOLD,
+    ) -> str:
         if not name.strip():
             raise ValueError("batch name is required")
+        positive_threshold, negative_threshold = validate_thresholds(
+            positive_threshold, negative_threshold
+        )
         identifier = batch_id or uuid.uuid4().hex
         timestamp = _now()
         with closing(self.connect()) as db, db:
             db.execute(
                 "INSERT INTO review_batches "
-                "(batch_id, name, status, created_at, updated_at) VALUES (?, ?, 'open', ?, ?)",
-                (identifier, name.strip(), timestamp, timestamp),
+                "(batch_id, name, status, created_at, updated_at, positive_threshold, "
+                "negative_threshold) VALUES (?, ?, 'open', ?, ?, ?, ?)",
+                (
+                    identifier, name.strip(), timestamp, timestamp,
+                    positive_threshold, negative_threshold,
+                ),
             )
         return identifier
 
@@ -225,17 +250,26 @@ class LocalStore:
         matched_count: int,
         truncated: bool = False,
         batch_id: str | None = None,
+        positive_threshold: float = DEFAULT_POSITIVE_THRESHOLD,
+        negative_threshold: float = DEFAULT_NEGATIVE_THRESHOLD,
     ) -> dict[str, Any]:
         if not name.strip():
             raise ValueError("batch name is required")
+        positive_threshold, negative_threshold = validate_thresholds(
+            positive_threshold, negative_threshold
+        )
         timestamp = _now()
         identifier = batch_id or uuid.uuid4().hex
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "INSERT INTO review_batches "
-                "(batch_id, name, status, created_at, updated_at) VALUES (?, ?, 'open', ?, ?)",
-                (identifier, name.strip(), timestamp, timestamp),
+                "(batch_id, name, status, created_at, updated_at, positive_threshold, "
+                "negative_threshold) VALUES (?, ?, 'open', ?, ?, ?, ?)",
+                (
+                    identifier, name.strip(), timestamp, timestamp,
+                    positive_threshold, negative_threshold,
+                ),
             )
             summary = self._add_to_batch_connection(
                 db,

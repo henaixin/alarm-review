@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Awaitable, Callable
 from io import BytesIO
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -16,10 +17,25 @@ MODELS = ("jev-latest", "jev-1.14.0", "jev-1.13.0")
 MODEL = "jev-latest"
 MAX_SIDE = 1280
 MIN_SIDE = 640
+DEFAULT_POSITIVE_THRESHOLD = 0.8
+DEFAULT_NEGATIVE_THRESHOLD = 0.7
 
 
 class TypeSafeError(RuntimeError):
     """An expected TypeSafe request or response error."""
+
+
+def validate_thresholds(positive: float, negative: float) -> tuple[float, float]:
+    """Validate and normalize the positive and negative review thresholds."""
+    if (
+        type(positive) not in (int, float)
+        or type(negative) not in (int, float)
+        or not isfinite(float(positive))
+        or not isfinite(float(negative))
+        or not 0 <= negative < positive <= 1
+    ):
+        raise ValueError("Invalid review thresholds. Expected 0 <= negative < positive <= 1")
+    return float(positive), float(negative)
 
 
 def error_summary(status_code: int, payload: object = None) -> str:
@@ -51,7 +67,12 @@ def _probability(value: Any) -> float:
     return float(value)
 
 
-def parse_result(payload: dict[str, Any], positive: float = 0.7, negative: float = 0.3) -> dict[str, Any]:
+def parse_result(
+    payload: dict[str, Any],
+    positive: float = DEFAULT_POSITIVE_THRESHOLD,
+    negative: float = DEFAULT_NEGATIVE_THRESHOLD,
+) -> dict[str, Any]:
+    positive, negative = validate_thresholds(positive, negative)
     try:
         answers = payload["answers"]
         score = _probability(answers["target_present"]["noul"])
@@ -92,13 +113,13 @@ PhotoProvider = Callable[[Any], Awaitable[bytes]]
 
 class TypeSafeAdapter:
     def __init__(self, client: httpx.AsyncClient, api_key: str, *, endpoint: str = ENDPOINT,
-                 model: str = MODEL, positive: float = 0.7, negative: float = 0.3):
+                 model: str = MODEL, positive: float = DEFAULT_POSITIVE_THRESHOLD,
+                 negative: float = DEFAULT_NEGATIVE_THRESHOLD):
         self.client = client
         self.api_key = api_key
         self.endpoint = endpoint
         self.model = model
-        self.positive = positive
-        self.negative = negative
+        self.positive, self.negative = validate_thresholds(positive, negative)
 
     def analyzer(self, photo_provider: PhotoProvider):
         async def analyze(alarm: Any) -> dict[str, Any]:
