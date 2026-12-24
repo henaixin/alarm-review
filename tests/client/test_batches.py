@@ -65,3 +65,71 @@ def test_batch_submission_preserves_saved_alarm_image(tmp_path, monkeypatch):
         )
     assert response.status_code == 200
     assert store.get_alarm("image-1").image_url == "/media/image.jpg"
+
+
+def test_batch_item_endpoint_reports_cross_batch_exclusion(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+
+    class NoopScheduler:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        async def enqueue(self):
+            pass
+
+    monkeypatch.setattr(client_app, "scheduler", lambda: NoopScheduler())
+    first = store.create_batch("占用告警")
+    store.add_to_batch(first, [AlarmRecord.from_crip({"data_id": "occupied"})])
+    second = store.create_batch("重复告警")
+
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            f"/api/batches/{second}/items",
+            json={"alarms": [{"alarm_id": "occupied"}]},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["added_count"] == 0
+    assert response.json()["excluded_count"] == 1
+    assert response.json()["excluded"][0]["reason"] == "active_batch"
+
+
+def test_batch_preview_and_create_uses_all_filter_matches(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    with TestClient(client_app.app) as client:
+        preview = client.post("/api/batches/preview", json={"filters": {}})
+        assert preview.status_code == 200
+        assert preview.json()["matched_count"] == 2
+        assert preview.json()["preview_count"] == 2
+
+        created = client.post("/api/batches", json={"name": "全部告警", "filters": {}})
+
+    assert created.status_code == 201
+    data = created.json()
+    assert data["matched_count"] == 2
+    assert data["added_count"] == 2
+    assert data["excluded_count"] == 0
+    saved = client_app.store.get_batch(data["batch_id"])
+    assert saved[0].filters == {}
+    assert saved[0].matched_count == 2
+    assert saved[0].added_count == 2
+
+
+def test_batch_create_rejects_truncated_filter_result(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+
+    async def truncated_candidates(_filters):
+        return {"items": [], "matched_count": 10001, "candidate_count": 10000, "truncated": True}
+
+    monkeypatch.setattr(client_app, "_load_batch_candidates", truncated_candidates)
+    with TestClient(client_app.app) as client:
+        response = client.post("/api/batches", json={"name": "超限批次", "filters": {}})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "BATCH_QUERY_TRUNCATED"
+    assert store.latest_batch() is None

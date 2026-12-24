@@ -6,6 +6,7 @@ import uuid
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .domain import AlarmRecord, ReviewBatch
 
@@ -46,7 +47,13 @@ class LocalStore:
                 name TEXT NOT NULL,
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                filters_json TEXT NOT NULL DEFAULT '{}',
+                matched_count INTEGER NOT NULL DEFAULT 0,
+                added_count INTEGER NOT NULL DEFAULT 0,
+                excluded_count INTEGER NOT NULL DEFAULT 0,
+                excluded_json TEXT NOT NULL DEFAULT '[]',
+                truncated INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS review_items (
                 batch_id TEXT NOT NULL REFERENCES review_batches(batch_id) ON DELETE CASCADE,
@@ -93,6 +100,19 @@ class LocalStore:
             db.execute("ALTER TABLE review_items ADD COLUMN next_attempt_at TEXT")
         if "claimed_at" not in columns:
             db.execute("ALTER TABLE review_items ADD COLUMN claimed_at TEXT")
+        batch_columns = {row["name"] for row in db.execute("PRAGMA table_info(review_batches)")}
+        if "filters_json" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'")
+        if "matched_count" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN matched_count INTEGER NOT NULL DEFAULT 0")
+        if "added_count" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN added_count INTEGER NOT NULL DEFAULT 0")
+        if "excluded_count" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN excluded_count INTEGER NOT NULL DEFAULT 0")
+        if "excluded_json" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN excluded_json TEXT NOT NULL DEFAULT '[]'")
+        if "truncated" not in batch_columns:
+            db.execute("ALTER TABLE review_batches ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0")
 
     def upsert_alarm(self, alarm: AlarmRecord) -> str:
         timestamp = _now()
@@ -161,35 +181,180 @@ class LocalStore:
         timestamp = _now()
         with closing(self.connect()) as db, db:
             db.execute(
-                "INSERT INTO review_batches VALUES (?, ?, 'open', ?, ?)",
+                "INSERT INTO review_batches "
+                "(batch_id, name, status, created_at, updated_at) VALUES (?, ?, 'open', ?, ?)",
                 (identifier, name.strip(), timestamp, timestamp),
             )
         return identifier
 
     def add_to_batch(self, batch_id: str, alarms: list[AlarmRecord]) -> int:
+        self.add_to_batch_with_summary(batch_id, alarms)
+        batch = self.get_batch(batch_id)
+        return batch[0].item_count if batch else 0
+
+    def add_to_batch_with_summary(
+        self,
+        batch_id: str,
+        alarms: list[AlarmRecord],
+        *,
+        filters: dict[str, Any] | None = None,
+        matched_count: int | None = None,
+        truncated: bool = False,
+    ) -> dict[str, Any]:
         timestamp = _now()
-        with closing(self.connect()) as db, db:
-            batch = db.execute(
-                "SELECT status FROM review_batches WHERE batch_id=?", (batch_id,)
-            ).fetchone()
-            if batch is None:
-                raise KeyError(batch_id)
-            if batch["status"] in {
-                "cancelling", "completed", "completed_with_errors", "failed", "cancelled"
-            }:
-                raise ValueError("BATCH_CLOSED")
-            for alarm in alarms:
-                self._upsert_alarm_connection(db, alarm, timestamp)
-                db.execute(
-                    "INSERT OR IGNORE INTO review_items "
-                    "(batch_id, alarm_id, status, attempts, created_at, updated_at) "
-                    "VALUES (?, ?, 'queued', 0, ?, ?)",
-                    (batch_id, alarm.alarm_id, timestamp, timestamp),
-                )
-            row = db.execute(
-                "SELECT COUNT(*) AS count FROM review_items WHERE batch_id=?", (batch_id,)
-            ).fetchone()
-        return int(row["count"])
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            summary = self._add_to_batch_connection(
+                db,
+                batch_id,
+                alarms,
+                timestamp,
+                filters=filters,
+                matched_count=matched_count,
+                truncated=truncated,
+            )
+            db.commit()
+        return summary
+
+    def create_batch_from_alarms(
+        self,
+        name: str,
+        alarms: list[AlarmRecord],
+        *,
+        filters: dict[str, Any],
+        matched_count: int,
+        truncated: bool = False,
+        batch_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not name.strip():
+            raise ValueError("batch name is required")
+        timestamp = _now()
+        identifier = batch_id or uuid.uuid4().hex
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO review_batches "
+                "(batch_id, name, status, created_at, updated_at) VALUES (?, ?, 'open', ?, ?)",
+                (identifier, name.strip(), timestamp, timestamp),
+            )
+            summary = self._add_to_batch_connection(
+                db,
+                identifier,
+                alarms,
+                timestamp,
+                filters=filters,
+                matched_count=matched_count,
+                truncated=truncated,
+            )
+            db.commit()
+        return summary
+
+    def _add_to_batch_connection(
+        self,
+        db: sqlite3.Connection,
+        batch_id: str,
+        alarms: list[AlarmRecord],
+        timestamp: str,
+        *,
+        filters: dict[str, Any] | None,
+        matched_count: int | None,
+        truncated: bool,
+    ) -> dict[str, Any]:
+        if truncated:
+            raise ValueError("BATCH_QUERY_TRUNCATED")
+        batch = db.execute(
+            "SELECT status, filters_json, matched_count, added_count, excluded_count, "
+            "excluded_json, truncated FROM review_batches WHERE batch_id=?",
+            (batch_id,),
+        ).fetchone()
+        if batch is None:
+            raise KeyError(batch_id)
+        if batch["status"] in {
+            "cancelling", "completed", "completed_with_errors", "failed", "cancelled"
+        }:
+            raise ValueError("BATCH_CLOSED")
+
+        unique_alarms = list({alarm.alarm_id: alarm for alarm in alarms}.values())
+        alarm_ids = [alarm.alarm_id for alarm in unique_alarms]
+        alarm_id_set = set(alarm_ids)
+        active_conflicts: dict[str, str] = {}
+        if alarm_ids:
+            rows = db.execute(
+                "SELECT i.alarm_id, i.batch_id FROM review_items i "
+                "JOIN review_batches b ON b.batch_id=i.batch_id "
+                "WHERE i.batch_id<>? AND b.status IN ('open', 'running', 'cancelling') "
+                "ORDER BY i.created_at",
+                (batch_id,),
+            ).fetchall()
+            active_conflicts = {
+                str(row["alarm_id"]): str(row["batch_id"])
+                for row in rows if str(row["alarm_id"]) in alarm_id_set
+            }
+
+        existing = {
+            str(row["alarm_id"])
+            for row in db.execute(
+                "SELECT alarm_id FROM review_items WHERE batch_id=?", (batch_id,)
+            )
+        }
+        added_ids: list[str] = []
+        excluded: list[dict[str, str]] = []
+        for alarm in unique_alarms:
+            if alarm.alarm_id in existing:
+                excluded.append({"alarm_id": alarm.alarm_id, "reason": "already_in_batch"})
+                continue
+            conflict_batch = active_conflicts.get(alarm.alarm_id)
+            if conflict_batch:
+                excluded.append({
+                    "alarm_id": alarm.alarm_id,
+                    "reason": "active_batch",
+                    "batch_id": conflict_batch,
+                })
+                continue
+            self._upsert_alarm_connection(db, alarm, timestamp)
+            db.execute(
+                "INSERT INTO review_items "
+                "(batch_id, alarm_id, status, attempts, created_at, updated_at) "
+                "VALUES (?, ?, 'queued', 0, ?, ?)",
+                (batch_id, alarm.alarm_id, timestamp, timestamp),
+            )
+            added_ids.append(alarm.alarm_id)
+
+        item_count = int(db.execute(
+            "SELECT COUNT(*) AS count FROM review_items WHERE batch_id=?", (batch_id,)
+        ).fetchone()["count"])
+        prior_excluded = json.loads(batch["excluded_json"] or "[]")
+        if not isinstance(prior_excluded, list):
+            prior_excluded = []
+        all_excluded = prior_excluded + excluded
+        stored_filters = filters if filters is not None else json.loads(batch["filters_json"] or "{}")
+        stored_matched = matched_count if matched_count is not None else max(
+            int(batch["matched_count"]), len(unique_alarms)
+        )
+        db.execute(
+            "UPDATE review_batches SET updated_at=?, filters_json=?, matched_count=?, "
+            "added_count=?, excluded_count=?, excluded_json=?, truncated=? WHERE batch_id=?",
+            (
+                timestamp,
+                json.dumps(stored_filters, ensure_ascii=False, sort_keys=True),
+                stored_matched,
+                item_count,
+                len(all_excluded),
+                json.dumps(all_excluded, ensure_ascii=False),
+                int(bool(truncated or batch["truncated"])),
+                batch_id,
+            ),
+        )
+        return {
+            "batch_id": batch_id,
+            "matched_count": int(stored_matched),
+            "added_count": len(added_ids),
+            "excluded_count": len(excluded),
+            "batch_item_count": item_count,
+            "added_alarm_ids": added_ids,
+            "excluded": excluded,
+            "truncated": bool(truncated or batch["truncated"]),
+        }
 
     @staticmethod
     def _upsert_alarm_connection(db, alarm: AlarmRecord, timestamp: str) -> None:
@@ -214,7 +379,11 @@ class LocalStore:
                 "SELECT alarm_id FROM review_items WHERE batch_id=? ORDER BY created_at",
                 (batch_id,),
             ).fetchall()
-        batch = ReviewBatch(**dict(row))
+        values = dict(row)
+        values["filters"] = json.loads(values.pop("filters_json") or "{}")
+        values["excluded"] = json.loads(values.pop("excluded_json") or "[]")
+        values["truncated"] = bool(values["truncated"])
+        batch = ReviewBatch(**values)
         return batch, [str(item["alarm_id"]) for item in items]
 
     def get_batch_item_status(self, batch_id: str, alarm_id: str) -> str | None:

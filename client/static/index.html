@@ -25,8 +25,12 @@
       <label>人工状态<select id="human-review"><option value="">全部状态</option><option value="pending">待复核</option><option value="completed">已完成</option></select></label>
       <button id="search" class="primary">查询</button>
     </section>
-    <section class="toolbar"><span id="summary">正在加载…</span><span id="selected">已选择 0 条</span><button id="select-page">全选当前页</button><button id="clear-selection">清空选择</button><button id="batch" class="primary" disabled>加入复核批次</button></section>
+    <section class="toolbar"><span id="summary">正在加载…</span><span id="selected">已选择 0 条</span><button id="select-page">全选当前页</button><button id="clear-selection">清空选择</button><button id="batch" disabled>加入选中告警</button><button id="preview-batch">预览筛选结果</button><button id="batch-all" class="primary" disabled>加入全部匹配告警</button></section>
     <p id="query-notice" class="query-notice" role="status" hidden></p>
+    <section id="batch-preview" class="batch-preview" aria-live="polite" hidden>
+      <div class="batch-preview-heading"><strong id="batch-preview-summary"></strong><a id="batch-preview-workbench" href="#" hidden>打开复核工作台</a></div>
+      <ul id="batch-preview-list"></ul>
+    </section>
     <nav class="pagination" aria-label="告警分页">
       <button id="previous-page">上一页</button>
       <label for="page-number">页码<input id="page-number" type="number" min="1" value="1" inputmode="numeric"></label>
