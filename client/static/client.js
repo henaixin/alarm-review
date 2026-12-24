@@ -49,8 +49,11 @@ function refreshSummary() {
 
 function algorithmLabel(algorithm) {
   if (!algorithm) return '';
-  if (!algorithm.id || !algorithm.name) return algorithm.name || algorithm.id || '';
-  return algorithm.id + ':' + algorithm.name;
+  const id = algorithm.id || '';
+  const name = algorithm.name || '';
+  if (!id) return name;
+  if (!name) return id;
+  return name.startsWith(id + ':') ? name : id + ':' + name;
 }
 
 function showDetail(item) {

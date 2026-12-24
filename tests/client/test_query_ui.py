@@ -108,3 +108,4 @@ def test_query_page_loads_dynamic_crip_options():
     source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
     assert "fetch('/api/options')" in source
     assert "new Option(value.name, value.id)" in source
+    assert "name.startsWith(id + ':')" in source

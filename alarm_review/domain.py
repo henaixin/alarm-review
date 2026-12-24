@@ -62,7 +62,10 @@ class AlarmRecord:
         values = row.get("algorithms") or []
         if isinstance(values, list) and values:
             value = values[0]
-            return str(value.get("name") if isinstance(value, dict) else value)
+            if isinstance(value, dict):
+                name = value.get("algorithm_name") or value.get("name")
+                return str(name) if name not in (None, "") else None
+            return str(value)
         return None
 
     @staticmethod

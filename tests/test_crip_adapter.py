@@ -38,6 +38,7 @@ def test_stable_id_and_normalize_alarm():
     assert stable_alarm_id(row) == "snowflake-7"
     assert alarm.alarm_id == "snowflake-7"
     assert alarm.algorithm_id == "9"
+    assert alarm.algorithm_name == "人员入侵"
     assert alarm.task_name == "任务"
     assert alarm.degree == 3
 
