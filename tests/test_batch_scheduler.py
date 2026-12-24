@@ -1,9 +1,13 @@
 import asyncio
+import json
 
+import httpx
 import pytest
 
 from alarm_review.batch_scheduler import BatchScheduler, RetryableAnalysisError
+from alarm_review.crip import CripAdapter
 from alarm_review.domain import AlarmRecord
+from alarm_review.status import StatusService
 from alarm_review.storage import LocalStore
 
 
@@ -108,7 +112,7 @@ async def test_scheduler_syncs_completed_review_result(tmp_path):
     synced = []
 
     class StatusRecorder:
-        async def sync_review(self, value, verdict):
+        async def sync_review(self, value, verdict, *, sync_key=None):
             synced.append((value.alarm_id, verdict))
             return {"status": "synced"}
 
@@ -125,6 +129,48 @@ async def test_scheduler_syncs_completed_review_result(tmp_path):
 
     assert synced == [("scheduler-sync", "negative")]
     assert store.latest_analysis("scheduler-sync")["result"]["verdict"] == "negative"
+
+
+@pytest.mark.anyio
+async def test_scheduler_resyncs_changed_analysis_verdicts(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True})
+
+    class Config:
+        base = "http://crip.test"
+        username = "admin"
+        password = "secret"
+        fingerprint_key = "fingerprint"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        crip = CripAdapter(Config(), client)
+        crip.token = "token"
+        store = LocalStore(tmp_path / "review.sqlite3")
+        alarm = AlarmRecord.from_crip({"data_id": "batch-switch"})
+        store.upsert_alarm(alarm)
+        status_service = StatusService(crip, store)
+
+        for verdict in ("positive", "negative", "positive"):
+            batch_id = store.create_batch(f"批次-{verdict}")
+            store.add_to_batch(batch_id, [alarm])
+
+            async def analyzer(_alarm, value=verdict):
+                return {"verdict": value, "confidence": 0.9}
+
+            scheduler = BatchScheduler(store, analyzer, status_service=status_service)
+            scheduler.start()
+            for _ in range(100):
+                if store.get_batch(batch_id)[0].status == "completed":
+                    break
+                await asyncio.sleep(0.01)
+            scheduler.stop()
+
+    assert [body.get("handle_status") for path, body in calls if path.endswith("/handle")] == [1, 2, 1]
+    assert store.latest_analysis(alarm.alarm_id)["result"]["verdict"] == "positive"
+    assert store.get_review_sync(alarm.alarm_id)["status"] == "synced"
 
 
 @pytest.mark.anyio

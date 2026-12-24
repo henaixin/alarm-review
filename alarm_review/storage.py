@@ -708,6 +708,11 @@ class LocalStore:
         value = f"alarm-review:crip-status:{alarm_id}:{verdict}{suffix}".encode("utf-8")
         return hashlib.sha256(value).hexdigest()
 
+    @staticmethod
+    def analysis_sync_key(alarm_id: str, job_id: str) -> str:
+        value = f"alarm-review:crip-analysis:{alarm_id}:{job_id}".encode("utf-8")
+        return hashlib.sha256(value).hexdigest()
+
     def get_review_sync(self, alarm_id: str, verdict: str | None = None) -> dict | None:
         with closing(self.connect()) as db:
             review = db.execute(

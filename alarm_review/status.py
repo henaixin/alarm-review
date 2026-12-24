@@ -34,7 +34,9 @@ class StatusService:
         self.store.audit("platform_status_update", alarm.alarm_id, source, result)
         return result
 
-    async def sync_review(self, alarm: AlarmRecord, verdict: str) -> dict:
+    async def sync_review(
+        self, alarm: AlarmRecord, verdict: str, *, sync_key: str | None = None
+    ) -> dict:
         """Persist and synchronize one review result with an idempotent write key."""
         if verdict not in {"positive", "negative", "uncertain"}:
             return {
@@ -44,11 +46,11 @@ class StatusService:
                 "error": "INVALID_REVIEW_VERDICT",
             }
         current_alarm = self.store.get_alarm(alarm.alarm_id) or alarm
-        current_sync = self.store.get_review_sync(alarm.alarm_id, verdict)
+        current_sync = None if sync_key else self.store.get_review_sync(alarm.alarm_id, verdict)
         sync = self.store.prepare_review_sync(
             alarm.alarm_id,
             verdict,
-            current_sync["sync_key"] if current_sync else None,
+            sync_key or (current_sync["sync_key"] if current_sync else None),
         )
         should_sync = sync.pop("_should_sync", False)
         if not should_sync:

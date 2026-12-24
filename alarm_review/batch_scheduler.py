@@ -83,6 +83,7 @@ class BatchScheduler:
         if alarm is None:
             self.store.complete_batch_item(batch_id, alarm_id, "failed_final", "ALARM_NOT_FOUND")
             return
+        previous_analysis = self.store.latest_analysis(alarm_id)
         job_id = self.store.save_analysis_job(alarm_id, "running")
         try:
             result = await analyzer(alarm)
@@ -105,7 +106,19 @@ class BatchScheduler:
         else:
             self.store.save_analysis_job(alarm_id, "completed", result=result, job_id=job_id)
             if self.status_service is not None:
-                await self.status_service.sync_review(alarm, str(result.get("verdict", "")))
+                verdict = str(result.get("verdict", ""))
+                previous_result = previous_analysis.get("result") if previous_analysis else None
+                previous_verdict = (
+                    str(previous_result.get("verdict"))
+                    if isinstance(previous_result, dict) and previous_result.get("verdict") is not None
+                    else None
+                )
+                sync_key = (
+                    self.store.analysis_sync_key(alarm_id, job_id)
+                    if previous_verdict != verdict
+                    else None
+                )
+                await self.status_service.sync_review(alarm, verdict, sync_key=sync_key)
             self.store.complete_batch_item(batch_id, alarm_id, "completed")
 
     def _is_cancelled(self, batch_id: str, alarm_id: str) -> bool:

@@ -55,6 +55,7 @@ class ReviewService:
         alarm = self.store.get_alarm(alarm_id)
         if alarm is None:
             raise KeyError("ALARM_NOT_FOUND")
+        previous_analysis = self.store.latest_analysis(alarm_id)
         job_id = self.store.save_analysis_job(alarm_id, "running")
         try:
             result = await self.analyzer(alarm)
@@ -63,7 +64,14 @@ class ReviewService:
             raise
         self.store.save_analysis_job(alarm_id, "completed", result=result, job_id=job_id)
         if self.status_service is not None:
-            await self.status_service.sync_review(alarm, str(result.get("verdict", "")))
+            verdict = str(result.get("verdict", ""))
+            previous_verdict = self._analysis_verdict(previous_analysis)
+            sync_key = (
+                self.store.analysis_sync_key(alarm_id, job_id)
+                if previous_verdict != verdict
+                else None
+            )
+            await self.status_service.sync_review(alarm, verdict, sync_key=sync_key)
         return {"job_id": job_id, "status": "completed", "result": result}
 
     async def save_review(
@@ -76,6 +84,12 @@ class ReviewService:
             if alarm is not None:
                 sync = await self.status_service.sync_review(alarm, verdict)
         return {**review, "sync": sync}
+
+    @staticmethod
+    def _analysis_verdict(analysis: dict[str, Any] | None) -> str | None:
+        result = analysis.get("result") if analysis else None
+        verdict = result.get("verdict") if isinstance(result, dict) else None
+        return str(verdict) if verdict is not None else None
 
     @staticmethod
     def _alarm(alarm: AlarmRecord) -> dict[str, Any]:
