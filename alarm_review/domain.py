@@ -95,3 +95,9 @@ class ReviewBatch:
     created_at: str
     updated_at: str
     item_count: int = 0
+    filters: dict[str, Any] = field(default_factory=dict)
+    matched_count: int = 0
+    added_count: int = 0
+    excluded_count: int = 0
+    excluded: list[dict[str, str]] = field(default_factory=list)
+    truncated: bool = False

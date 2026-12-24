@@ -2,7 +2,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -65,6 +65,11 @@ async def stop_batch_scheduler():
 
 class BatchCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    filters: dict[str, Any] | None = None
+
+
+class BatchPreview(BaseModel):
+    filters: dict[str, Any] = Field(default_factory=dict)
 
 
 class BatchItems(BaseModel):
@@ -176,6 +181,73 @@ _SAMPLE_ALARMS = [
         "local_status": {"ai": "completed", "human_review": "pending"},
     },
 ]
+
+_BATCH_FILTER_KEYS = {
+    "start_date", "end_date", "camera_id", "algorithm_id", "task_id", "alert_type",
+    "degree", "handle_status", "archived", "human_review",
+}
+
+
+def _normalize_batch_filters(values: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in values.items()
+        if key in _BATCH_FILTER_KEYS and value not in (None, "")
+    }
+
+
+def _crip_filter_values(filters: dict[str, Any]) -> dict[str, Any]:
+    return {
+        ("camera" if key == "camera_id" else key): value
+        for key, value in filters.items()
+    }
+
+
+def _sample_batch_candidates(filters: dict[str, Any]) -> list[AlarmRecord]:
+    rows = list(_SAMPLE_ALARMS)
+    for key, value in filters.items():
+        if key in {"start_date", "end_date"}:
+            boundary = str(value).replace("T", " ")
+            if key == "start_date":
+                rows = [row for row in rows if row["created_at"] >= boundary]
+            else:
+                rows = [row for row in rows if row["created_at"] <= boundary]
+            continue
+        if key == "camera_id":
+            rows = [row for row in rows if row["camera"]["id"] == value]
+        elif key == "algorithm_id":
+            rows = [row for row in rows if row["algorithm"]["id"] == value]
+        elif key == "task_id":
+            rows = [row for row in rows if row["task"]["id"] == value]
+        elif key == "alert_type":
+            rows = [row for row in rows if row["alert_type"] == value]
+        elif key == "degree":
+            rows = [row for row in rows if row["platform_status"]["degree"] == int(value)]
+        elif key == "handle_status":
+            rows = [row for row in rows if row["platform_status"]["handle_status"] == int(value)]
+        elif key == "archived":
+            rows = [row for row in rows if row["platform_status"]["archived"] == int(value)]
+        elif key == "human_review":
+            rows = [row for row in rows if row["local_status"]["human_review"] == value]
+    return [_alarm_record(row) for row in rows]
+
+
+async def _load_batch_candidates(filters: dict[str, Any]) -> dict[str, Any]:
+    if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+        records = _sample_batch_candidates(filters)
+        return {
+            "items": records,
+            "matched_count": len(records),
+            "candidate_count": len(records),
+            "truncated": False,
+        }
+    candidates = await query_service.load_candidates(_crip_filter_values(filters))
+    return {
+        "items": candidates.items,
+        "matched_count": candidates.total,
+        "candidate_count": candidates.candidate_total,
+        "truncated": candidates.truncated,
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -336,10 +408,80 @@ def _alarm_record(payload: dict) -> AlarmRecord:
     return AlarmRecord.from_crip(row)
 
 
+@app.post("/api/batches/preview")
+async def preview_batch(request: BatchPreview):
+    filters = _normalize_batch_filters(request.filters)
+    try:
+        if not runtime_config.base or not runtime_config.username or not runtime_config.password:
+            records = _sample_batch_candidates(filters)
+            preview = [query_service._public_alarm(record) for record in records[:50]]
+            matched_count = len(records)
+            truncated = False
+            candidate_count = len(records)
+        else:
+            result = await query_service.search({
+                **_crip_filter_values(filters), "current": 1, "page_size": 50,
+            })
+            preview = result["items"]
+            matched_count = result["total"]
+            candidate_count = result["candidate_total"]
+            truncated = result["truncated"]
+    except (CripError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+    return {
+        "filters": filters,
+        "matched_count": matched_count,
+        "candidate_count": candidate_count,
+        "preview_count": len(preview),
+        "items": preview,
+        "truncated": truncated,
+        "truncation_message": (
+            "匹配结果超过 10,000 条候选上限，仅加载前 10,000 条，请缩小筛选范围。"
+            if truncated else None
+        ),
+    }
+
+
 @app.post("/api/batches", status_code=201)
 async def create_batch(request: BatchCreate):
     if not request.name.strip():
         raise HTTPException(status_code=422, detail="BATCH_NAME_REQUIRED")
+    if request.filters is not None:
+        filters = _normalize_batch_filters(request.filters)
+        try:
+            candidates = await _load_batch_candidates(filters)
+        except (CripError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+        if candidates["truncated"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "BATCH_QUERY_TRUNCATED",
+                    "message": "匹配结果超过 10,000 条候选上限，请缩小筛选范围后重试。",
+                    "matched_count": candidates["matched_count"],
+                    "candidate_count": candidates["candidate_count"],
+                },
+            )
+        try:
+            summary = store.create_batch_from_alarms(
+                request.name,
+                candidates["items"],
+                filters=filters,
+                matched_count=candidates["matched_count"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if summary["added_count"]:
+            await scheduler().enqueue()
+        batch = store.get_batch(summary["batch_id"])
+        return {
+            "batch_id": summary["batch_id"],
+            "name": batch[0].name,
+            "status": batch[0].status,
+            "item_count": batch[0].item_count,
+            "filters": filters,
+            **summary,
+        }
     batch_id = store.create_batch(request.name)
     batch = store.get_batch(batch_id)
     return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
@@ -364,14 +506,22 @@ async def add_batch_items(batch_id: str, request: BatchItems):
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     try:
-        count = store.add_to_batch(batch_id, records)
+        summary = store.add_to_batch_with_summary(batch_id, records)
     except KeyError:
         raise HTTPException(status_code=404, detail="BATCH_NOT_FOUND") from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    await scheduler().enqueue()
+    if summary["added_count"]:
+        await scheduler().enqueue()
     batch = store.get_batch(batch_id)
-    return {"batch_id": batch_id, "item_count": count, "alarm_ids": batch[1]}
+    return {
+        "batch_id": batch_id,
+        "item_count": batch[0].item_count,
+        "alarm_ids": batch[1],
+        "added_count": summary["added_count"],
+        "excluded_count": summary["excluded_count"],
+        "excluded": summary["excluded"],
+    }
 
 
 @app.post("/api/batches/{batch_id}/analyze")
@@ -416,6 +566,12 @@ async def get_batch(batch_id: str):
         "item_count": batch.item_count,
         "alarm_ids": item_ids,
         "items": store.get_batch_items(batch_id),
+        "filters": batch.filters,
+        "matched_count": batch.matched_count,
+        "added_count": batch.added_count,
+        "excluded_count": batch.excluded_count,
+        "excluded": batch.excluded,
+        "truncated": batch.truncated,
     }
 
 

@@ -2,3 +2,4 @@
 
 dialog{background:#151f2c;color:#e8edf5;border:1px solid #3a4e65;border-radius:10px;padding:24px}dialog form{display:grid;gap:12px;min-width:320px}dialog::backdrop{background:#0008}
 .pagination{display:flex;justify-content:center;align-items:end;gap:16px;margin-bottom:16px}.pagination label{font-size:12px}.pagination input{width:70px}.query-notice{padding:10px 14px;color:#ffd58a;background:#40351d;border:1px solid #705d2e;border-radius:6px}.error{color:#ff9b9b}dialog article{min-width:360px;max-width:760px}dialog img{display:block;max-width:100%;max-height:480px;margin:16px 0}
+.batch-preview{margin:0 0 16px;padding:14px 16px;background:#151f2c;border:1px solid #27384c;border-radius:10px}.batch-preview-heading{display:flex;justify-content:space-between;gap:16px}.batch-preview ul{margin:10px 0 0;padding-left:20px;color:#a9bad0;font-size:12px}.batch-preview li{padding:3px 0}

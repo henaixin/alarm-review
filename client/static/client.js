@@ -1,5 +1,5 @@
 const state = {items: [], itemsById: new Map(), selected: new Set(), page: 1, pageSize: 50,
-  total: 0, candidateTotal: 0, totalPages: 0, hasNext: false, truncated: false};
+  total: 0, candidateTotal: 0, totalPages: 0, hasNext: false, truncated: false, preview: null};
 const $ = id => document.getElementById(id);
 let requestSequence = 0;
 
@@ -29,6 +29,38 @@ function query() {
     if ($(id).value) params.set(key, $(id).value.replace('T', ' '));
   });
   return params;
+}
+
+function selectedFilters() {
+  const params = query();
+  params.delete('current');
+  params.delete('page_size');
+  return Object.fromEntries(params.entries());
+}
+
+function clearBatchPreview() {
+  state.preview = null;
+  $('batch-preview').hidden = true;
+  $('batch-preview-workbench').hidden = true;
+  $('batch-all').disabled = true;
+}
+
+function setBatchPreview(data) {
+  state.preview = data;
+  const items = data.items || [];
+  $('batch-preview').hidden = false;
+  $('batch-preview-summary').textContent = data.truncated
+    ? '匹配 ' + data.matched_count + ' 条，超过 10,000 条上限，请缩小筛选范围。'
+    : '匹配 ' + data.matched_count + ' 条，下面显示前 ' + items.length + ' 条预览。';
+  $('batch-preview-workbench').hidden = true;
+  $('batch-all').disabled = data.truncated || data.matched_count === 0;
+  const list = $('batch-preview-list');
+  list.replaceChildren(...items.map(item => {
+    const row = document.createElement('li');
+    row.textContent = [item.alarm_id, item.created_at, item.camera?.name, algorithmLabel(item.algorithm)]
+      .filter(Boolean).join(' · ');
+    return row;
+  }));
 }
 
 function refreshSummary() {
@@ -134,6 +166,7 @@ function render() {
 
 async function load(resetSelection = false) {
   const sequence = ++requestSequence;
+  if (resetSelection) clearBatchPreview();
   $('loading').hidden = false;
   $('empty').hidden = true;
   $('error').hidden = true;
@@ -178,6 +211,37 @@ async function createBatch() {
   window.location.href = '/workbench?batch_id=' + encodeURIComponent(batch.batch_id);
 }
 
+async function previewBatch() {
+  const response = await fetch('/api/batches/preview', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({filters: selectedFilters()})});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || 'batch preview failed');
+  setBatchPreview(data);
+}
+
+async function createFilteredBatch() {
+  const name = '告警批次 ' + new Date().toLocaleString();
+  const response = await fetch('/api/batches', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, filters: selectedFilters()})});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = typeof data.detail === 'object' ? data.detail.message : data.detail;
+    throw new Error(detail || 'batch create failed');
+  }
+  const excluded = data.excluded || [];
+  $('batch-preview').hidden = false;
+  $('batch-preview-summary').textContent = '已加入 ' + data.added_count + ' 条，排除 ' + data.excluded_count + ' 条。';
+  $('batch-preview-list').replaceChildren(...excluded.map(item => {
+    const row = document.createElement('li');
+    row.textContent = item.alarm_id + ' · ' + (item.reason === 'active_batch' ? '已在其他未完成批次' : '已在当前批次');
+    return row;
+  }));
+  const link = $('batch-preview-workbench');
+  link.href = '/workbench?batch_id=' + encodeURIComponent(data.batch_id);
+  link.hidden = false;
+  $('batch-all').disabled = true;
+}
+
 $('search').onclick = () => { state.page = 1; load(true); };
 $('previous-page').onclick = () => { if (state.page > 1) { state.page -= 1; load(); } };
 $('next-page').onclick = () => { if (state.hasNext) { state.page += 1; load(); } };
@@ -204,6 +268,17 @@ $('select-all').onchange = () => {
 $('batch').onclick = () => createBatch().catch(() => {
   $('error').hidden = false;
   $('error').textContent = '复核批次创建失败，请重试';
+});
+$('preview-batch').onclick = () => previewBatch().catch(error => {
+  $('batch-preview').hidden = false;
+  $('batch-preview-summary').textContent = error.message || '筛选预览失败，请重试';
+  $('batch-preview-list').replaceChildren();
+  $('batch-all').disabled = true;
+});
+$('batch-all').onclick = () => createFilteredBatch().catch(error => {
+  $('batch-preview').hidden = false;
+  $('batch-preview-summary').textContent = error.message || '批次创建失败，请重试';
+  $('batch-all').disabled = true;
 });
 $('detail-close').onclick = () => $('detail-dialog').close();
 
