@@ -112,7 +112,7 @@ async def test_scheduler_syncs_completed_review_result(tmp_path):
     synced = []
 
     class StatusRecorder:
-        async def sync_review(self, value, verdict, *, sync_key=None):
+        async def sync_review(self, value, verdict, *, sync_key=None, origin="human"):
             synced.append((value.alarm_id, verdict))
             return {"status": "synced"}
 

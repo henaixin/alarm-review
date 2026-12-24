@@ -165,3 +165,32 @@ async def test_switching_verdict_back_resynchronizes_the_current_state(tmp_path)
     )
     assert store.get_review(alarm.alarm_id)["verdict"] == "positive"
     assert store.get_review_sync(alarm.alarm_id)["status"] == "synced"
+
+
+@pytest.mark.anyio
+async def test_stale_analysis_sync_is_discarded_after_newer_analysis(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        crip = CripAdapter(Config(), client)
+        crip.token = "token"
+        store = LocalStore(tmp_path / "review.sqlite3")
+        alarm = AlarmRecord.from_crip({"data_id": "stale-analysis"})
+        store.upsert_alarm(alarm)
+        store.save_analysis_job(
+            alarm.alarm_id, "completed", result={"verdict": "negative"}, job_id="newer-job"
+        )
+
+        result = await StatusService(crip, store).sync_review(
+            alarm,
+            "positive",
+            sync_key=store.analysis_sync_key(alarm.alarm_id, "older-job"),
+            origin="analysis",
+        )
+
+    assert result["status"] == "superseded"
+    assert calls == []

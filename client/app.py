@@ -689,7 +689,9 @@ async def retry_review_sync(alarm_id: str):
     if alarm is None or (review is None and sync is None):
         raise HTTPException(status_code=404, detail="REVIEW_NOT_FOUND")
     verdict = review["verdict"] if review else sync["verdict"]
-    result = await StatusService(crip_adapter, store).sync_review(alarm, verdict)
+    result = await StatusService(crip_adapter, store).sync_review(
+        alarm, verdict, origin="human"
+    )
     return {"alarm_id": alarm_id, "sync": result}
 
 

@@ -71,7 +71,9 @@ class ReviewService:
                 if previous_verdict != verdict
                 else None
             )
-            await self.status_service.sync_review(alarm, verdict, sync_key=sync_key)
+            await self.status_service.sync_review(
+                alarm, verdict, sync_key=sync_key, origin="analysis"
+            )
         return {"job_id": job_id, "status": "completed", "result": result}
 
     async def save_review(
@@ -82,7 +84,7 @@ class ReviewService:
         if self.status_service is not None:
             alarm = self.store.get_alarm(alarm_id)
             if alarm is not None:
-                sync = await self.status_service.sync_review(alarm, verdict)
+                sync = await self.status_service.sync_review(alarm, verdict, origin="human")
         return {**review, "sync": sync}
 
     @staticmethod

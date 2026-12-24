@@ -118,7 +118,9 @@ class BatchScheduler:
                     if previous_verdict != verdict
                     else None
                 )
-                await self.status_service.sync_review(alarm, verdict, sync_key=sync_key)
+                await self.status_service.sync_review(
+                    alarm, verdict, sync_key=sync_key, origin="analysis"
+                )
             self.store.complete_batch_item(batch_id, alarm_id, "completed")
 
     def _is_cancelled(self, batch_id: str, alarm_id: str) -> bool:
