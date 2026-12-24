@@ -18,6 +18,9 @@ def test_query_page_is_utf8_and_has_selection_controls():
     assert 'id="page-size"' in response.text
     assert 'id="go-page"' in response.text
     assert 'id="query-notice"' in response.text
+    assert 'id="preview-batch"' in response.text
+    assert 'id="batch-all"' in response.text
+    assert 'id="batch-preview"' in response.text
 
 
 def test_static_assets_are_served():
@@ -109,3 +112,10 @@ def test_query_page_loads_dynamic_crip_options():
     assert "fetch('/api/options')" in source
     assert "new Option(value.name, value.id)" in source
     assert "name.startsWith(id + ':')" in source
+
+
+def test_query_page_previews_and_creates_from_filters():
+    source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
+    assert "fetch('/api/batches/preview'" in source
+    assert "filters: selectedFilters()" in source
+    assert "fetch('/api/batches'" in source
