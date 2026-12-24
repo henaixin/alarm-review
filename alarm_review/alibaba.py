@@ -77,11 +77,15 @@ def parse_result(
         _invalid()
     box = _box(result["box"])
     confidence = float(confidence)
-    target_score = confidence if result["verdict"] == "positive" else 1 - confidence
-    verdict = (
-        "positive" if target_score >= positive
-        else "negative" if target_score <= negative else "uncertain"
-    )
+    if result["verdict"] == "uncertain":
+        target_score = None
+        verdict = "uncertain"
+    else:
+        target_score = confidence if result["verdict"] == "positive" else 1 - confidence
+        verdict = (
+            "positive" if target_score >= positive
+            else "negative" if target_score <= negative else "uncertain"
+        )
     return {
         "verdict": verdict,
         "confidence": confidence,
