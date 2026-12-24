@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .domain import AlarmRecord
+from .status import StatusService
 from .storage import LocalStore
 
 Analyzer = Callable[[AlarmRecord], Awaitable[dict[str, Any]]]
@@ -18,10 +19,12 @@ class ReviewService:
         store: LocalStore,
         analyzer: Analyzer | None = None,
         analyzer_factory: AnalyzerFactory | None = None,
+        status_service: StatusService | None = None,
     ):
         self.store = store
         self.analyzer = analyzer
         self.analyzer_factory = analyzer_factory
+        self.status_service = status_service
 
     def analyzer_for_thresholds(self, positive: float, negative: float) -> Analyzer | None:
         if self.analyzer_factory is None:
@@ -35,10 +38,15 @@ class ReviewService:
         analysis = self.store.latest_analysis(alarm_id)
         review = self.store.get_review(alarm_id)
         result = self._alarm(alarm)
+        sync = self.store.get_review_sync(alarm_id)
         result["local_status"] = {
             "ai": analysis["status"] if analysis else "queued",
             "human_review": "completed" if review else "pending",
         }
+        result["crip_sync_status"] = (
+            sync["status"] if sync else ("pending" if review and review["verdict"] != "uncertain" else "not_started")
+        )
+        result["crip_sync_error"] = sync["error"] if sync else None
         return {"alarm": result, "analysis": analysis}
 
     async def analyze(self, alarm_id: str) -> dict[str, Any]:
@@ -54,7 +62,20 @@ class ReviewService:
             self.store.save_analysis_job(alarm_id, "failed", error=str(exc), job_id=job_id)
             raise
         self.store.save_analysis_job(alarm_id, "completed", result=result, job_id=job_id)
+        if self.status_service is not None:
+            await self.status_service.sync_review(alarm, str(result.get("verdict", "")))
         return {"job_id": job_id, "status": "completed", "result": result}
+
+    async def save_review(
+        self, alarm_id: str, verdict: str, note: str = "", source: str = "client"
+    ) -> dict[str, Any]:
+        review = self.store.save_review(alarm_id, verdict, note, source)
+        sync = self.store.get_review_sync(alarm_id, verdict)
+        if self.status_service is not None:
+            alarm = self.store.get_alarm(alarm_id)
+            if alarm is not None:
+                sync = await self.status_service.sync_review(alarm, verdict)
+        return {**review, "sync": sync}
 
     @staticmethod
     def _alarm(alarm: AlarmRecord) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from alarm_review.domain import AlarmRecord
 from alarm_review.query import AlarmQueryService
 from alarm_review.review import ReviewService
 from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
+from alarm_review.status import StatusService
 from alarm_review.typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD
 from alarm_review.storage import LocalStore
 
@@ -44,7 +45,10 @@ def scheduler() -> BatchScheduler:
         if _scheduler is not None:
             _scheduler.stop()
         _scheduler = BatchScheduler(
-            store, review_service.analyzer, analyzer_factory=review_service.analyzer_for_thresholds
+            store,
+            review_service.analyzer,
+            analyzer_factory=review_service.analyzer_for_thresholds,
+            status_service=StatusService(crip_adapter, store),
         )
     return _scheduler
 
@@ -672,7 +676,21 @@ async def alarm_image(alarm_id: str):
 @app.get("/api/alarms/{alarm_id}/review")
 async def get_review(alarm_id: str):
     review = store.get_review(alarm_id)
-    return review or {"alarm_id": alarm_id, "verdict": None, "note": "", "source": None}
+    if review is None:
+        return {"alarm_id": alarm_id, "verdict": None, "note": "", "source": None, "sync": None}
+    return {**review, "sync": store.get_review_sync(alarm_id, review["verdict"])}
+
+
+@app.post("/api/alarms/{alarm_id}/review/retry")
+async def retry_review_sync(alarm_id: str):
+    alarm = store.get_alarm(alarm_id)
+    review = store.get_review(alarm_id)
+    sync = store.get_review_sync(alarm_id)
+    if alarm is None or (review is None and sync is None):
+        raise HTTPException(status_code=404, detail="REVIEW_NOT_FOUND")
+    verdict = review["verdict"] if review else sync["verdict"]
+    result = await StatusService(crip_adapter, store).sync_review(alarm, verdict)
+    return {"alarm_id": alarm_id, "sync": result}
 
 
 @app.post("/api/alarms/{alarm_id}/review")
@@ -683,7 +701,7 @@ async def save_review(alarm_id: str, request: ReviewRequest):
             raise HTTPException(status_code=400, detail="ALARM_ID_MISMATCH")
         store.upsert_alarm(record)
     try:
-        result = store.save_review(alarm_id, request.verdict, request.note, request.source)
-        return result
+        service = ReviewService(store, status_service=StatusService(crip_adapter, store))
+        return await service.save_review(alarm_id, request.verdict, request.note, request.source)
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None

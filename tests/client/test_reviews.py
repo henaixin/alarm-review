@@ -44,6 +44,43 @@ def test_review_does_not_complete_a_queued_batch_item(tmp_path, monkeypatch):
     assert store.get_batch(batch_id)[0].status == "open"
 
 
+def test_review_persists_locally_when_crip_sync_fails(tmp_path, monkeypatch):
+    class FailingCrip:
+        def __init__(self):
+            self.fail = True
+
+        async def update_status(self, *_args, **_kwargs):
+            if self.fail:
+                raise RuntimeError("temporary network failure")
+            return {"updates": []}
+
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+    crip = FailingCrip()
+    monkeypatch.setattr(client_app, "crip_adapter", crip)
+    alarm = AlarmRecord.from_crip({"data_id": "sync-failed", "alert_type": "烟火"})
+    store.upsert_alarm(alarm)
+
+    with TestClient(client_app.app) as client:
+        response = client.post(
+            "/api/alarms/sync-failed/review",
+            json={"verdict": "positive", "note": "保留本地结果"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["sync"]["status"] == "failed"
+    assert store.get_review("sync-failed")["verdict"] == "positive"
+    assert store.get_review_sync("sync-failed")["attempts"] == 1
+
+    crip.fail = False
+    with TestClient(client_app.app) as client:
+        retried = client.post("/api/alarms/sync-failed/review/retry")
+
+    assert retried.status_code == 200
+    assert retried.json()["sync"]["status"] == "synced"
+    assert store.get_review_sync("sync-failed")["attempts"] == 2
+
+
 class _InactiveScheduler:
     def start(self):
         return None

@@ -111,7 +111,12 @@ class McpServer:
         return await self.review.analyze(arguments["alarm_id"])
 
     async def submit_review(self, arguments):
-        return self.store.save_review(arguments["alarm_id"], arguments["verdict"], arguments.get("note", ""), arguments.get("source", "mcp"))
+        return await self.review.save_review(
+            arguments["alarm_id"],
+            arguments["verdict"],
+            arguments.get("note", ""),
+            arguments.get("source", "mcp"),
+        )
 
     async def update_platform_status(self, arguments):
         if self.status is None:

@@ -1,5 +1,6 @@
 """SQLite persistence for the new core review domain."""
 
+import hashlib
 import json
 import sqlite3
 import uuid
@@ -10,6 +11,8 @@ from typing import Any
 
 from .domain import AlarmRecord, ReviewBatch
 from .typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD, validate_thresholds
+
+SYNC_CLAIM_TIMEOUT_SECONDS = 300
 
 
 def _now() -> str:
@@ -94,6 +97,19 @@ class LocalStore:
                 source TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS review_syncs (
+                sync_key TEXT PRIMARY KEY,
+                alarm_id TEXT NOT NULL REFERENCES alarms(alarm_id) ON DELETE CASCADE,
+                verdict TEXT NOT NULL CHECK (verdict IN ('positive', 'negative', 'uncertain')),
+                status TEXT NOT NULL,
+                error TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT,
+                success_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_review_syncs_alarm_updated
+                ON review_syncs(alarm_id, updated_at DESC);
             """
         )
         columns = {row["name"] for row in db.execute("PRAGMA table_info(review_items)")}
@@ -608,10 +624,12 @@ class LocalStore:
     def save_review(self, alarm_id: str, verdict: str, note: str = "", source: str = "client") -> dict:
         if verdict not in {"positive", "negative", "uncertain"}:
             raise ValueError("invalid review verdict")
-        if not self.has_alarm(alarm_id):
-            raise KeyError(alarm_id)
         timestamp = _now()
+        sync_key = self.review_sync_key(alarm_id, verdict)
+        sync_status = "not_required" if verdict == "uncertain" else "pending"
         with closing(self.connect()) as db, db:
+            if db.execute("SELECT 1 FROM alarms WHERE alarm_id=?", (alarm_id,)).fetchone() is None:
+                raise KeyError(alarm_id)
             db.execute(
                 """INSERT INTO human_reviews (alarm_id, verdict, note, source, updated_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -625,6 +643,13 @@ class LocalStore:
                 VALUES (?, ?, ?, ?, ?)""",
                 ("human_review", alarm_id, source, json.dumps({"verdict": verdict}), timestamp),
             )
+            db.execute(
+                """INSERT INTO review_syncs
+                (sync_key, alarm_id, verdict, status, error, attempts, updated_at)
+                VALUES (?, ?, ?, ?, NULL, 0, ?)
+                ON CONFLICT(sync_key) DO NOTHING""",
+                (sync_key, alarm_id, verdict, sync_status, timestamp),
+            )
         return self.get_review(alarm_id) or {}
 
     def get_review(self, alarm_id: str) -> dict | None:
@@ -634,6 +659,118 @@ class LocalStore:
                 (alarm_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    @staticmethod
+    def review_sync_key(alarm_id: str, verdict: str) -> str:
+        value = f"alarm-review:crip-status:{alarm_id}:{verdict}".encode("utf-8")
+        return hashlib.sha256(value).hexdigest()
+
+    def get_review_sync(self, alarm_id: str, verdict: str | None = None) -> dict | None:
+        with closing(self.connect()) as db:
+            if verdict is None:
+                review = db.execute(
+                    "SELECT verdict FROM human_reviews WHERE alarm_id=?", (alarm_id,)
+                ).fetchone()
+                verdict = str(review["verdict"]) if review else None
+            if verdict is None:
+                row = db.execute(
+                    "SELECT * FROM review_syncs WHERE alarm_id=? "
+                    "ORDER BY updated_at DESC LIMIT 1", (alarm_id,)
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT * FROM review_syncs WHERE sync_key=?",
+                    (self.review_sync_key(alarm_id, verdict),),
+                ).fetchone()
+        return dict(row) if row else None
+
+    def prepare_review_sync(self, alarm_id: str, verdict: str) -> dict:
+        if verdict not in {"positive", "negative", "uncertain"}:
+            raise ValueError("invalid review verdict")
+        timestamp = _now()
+        sync_key = self.review_sync_key(alarm_id, verdict)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM alarms WHERE alarm_id=?", (alarm_id,)).fetchone() is None:
+                raise KeyError(alarm_id)
+            row = db.execute(
+                "SELECT * FROM review_syncs WHERE sync_key=?", (sync_key,)
+            ).fetchone()
+            should_sync = False
+            if verdict == "uncertain":
+                db.execute(
+                    """INSERT INTO review_syncs
+                    (sync_key, alarm_id, verdict, status, error, attempts, updated_at)
+                    VALUES (?, ?, ?, 'not_required', NULL, 0, ?)
+                    ON CONFLICT(sync_key) DO UPDATE SET status='not_required',
+                    error=NULL, updated_at=excluded.updated_at""",
+                    (sync_key, alarm_id, verdict, timestamp),
+                )
+            elif row is None:
+                db.execute(
+                    """INSERT INTO review_syncs
+                    (sync_key, alarm_id, verdict, status, error, attempts,
+                     last_attempt_at, success_at, updated_at)
+                    VALUES (?, ?, ?, 'syncing', NULL, 1, ?, NULL, ?)""",
+                    (sync_key, alarm_id, verdict, timestamp, timestamp),
+                )
+                should_sync = True
+            elif row["status"] == "synced":
+                pass
+            elif row["status"] == "syncing" and not self._sync_claim_expired(row, timestamp):
+                pass
+            else:
+                db.execute(
+                    """UPDATE review_syncs SET status='syncing', error=NULL,
+                    attempts=attempts+1, last_attempt_at=?, updated_at=?
+                    WHERE sync_key=?""",
+                    (timestamp, timestamp, sync_key),
+                )
+                should_sync = True
+            result = db.execute(
+                "SELECT * FROM review_syncs WHERE sync_key=?", (sync_key,)
+            ).fetchone()
+        values = dict(result)
+        values["_should_sync"] = should_sync
+        return values
+
+    @staticmethod
+    def _sync_claim_expired(row: sqlite3.Row, timestamp: str) -> bool:
+        try:
+            started = datetime.fromisoformat(str(row["last_attempt_at"]))
+            current = datetime.fromisoformat(timestamp)
+        except (TypeError, ValueError):
+            return True
+        return (current - started).total_seconds() >= SYNC_CLAIM_TIMEOUT_SECONDS
+
+    def mark_review_sync_success(self, sync_key: str) -> dict:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                """UPDATE review_syncs SET status='synced', error=NULL,
+                success_at=?, updated_at=? WHERE sync_key=?""",
+                (timestamp, timestamp, sync_key),
+            )
+            row = db.execute(
+                "SELECT * FROM review_syncs WHERE sync_key=?", (sync_key,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(sync_key)
+        return dict(row)
+
+    def mark_review_sync_failure(self, sync_key: str, error: str) -> dict:
+        timestamp = _now()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE review_syncs SET status='failed', error=?, updated_at=? WHERE sync_key=?",
+                (error, timestamp, sync_key),
+            )
+            row = db.execute(
+                "SELECT * FROM review_syncs WHERE sync_key=?", (sync_key,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(sync_key)
+        return dict(row)
 
     def audit(self, action: str, subject_id: str, source: str, detail: dict | None = None) -> None:
         timestamp = _now()

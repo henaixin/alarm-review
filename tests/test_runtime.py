@@ -102,4 +102,9 @@ async def test_runtime_fetches_photo_from_alarm_image_url(tmp_path):
         result = await runtime.review.analyze("d1")
 
     assert result["status"] == "completed"
-    assert calls == ["/media/a.jpg", "/compatible-mode/v1/chat/completions"]
+    assert calls == [
+        "/media/a.jpg",
+        "/compatible-mode/v1/chat/completions",
+        "/gq/log/archived",
+        "/gq/log/handle",
+    ]

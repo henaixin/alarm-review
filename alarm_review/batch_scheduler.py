@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from .domain import AlarmRecord
+from .status import StatusService
 from .storage import LocalStore
 
 class RetryableAnalysisError(RuntimeError):
@@ -29,10 +30,12 @@ class BatchScheduler:
     RETRY_DELAYS = (5, 30, 180)
 
     def __init__(self, store: LocalStore, analyzer: Analyzer | None,
-                 concurrency: int | None = None, analyzer_factory: AnalyzerFactory | None = None):
+                 concurrency: int | None = None, analyzer_factory: AnalyzerFactory | None = None,
+                 status_service: StatusService | None = None):
         self.store = store
         self.analyzer = analyzer
         self.analyzer_factory = analyzer_factory
+        self.status_service = status_service
         self.concurrency = configured_concurrency()
         self._workers: list[asyncio.Task] = []
         self._started = False
@@ -101,6 +104,8 @@ class BatchScheduler:
             self.store.complete_batch_item(batch_id, alarm_id, "cancelled")
         else:
             self.store.save_analysis_job(alarm_id, "completed", result=result, job_id=job_id)
+            if self.status_service is not None:
+                await self.status_service.sync_review(alarm, str(result.get("verdict", "")))
             self.store.complete_batch_item(batch_id, alarm_id, "completed")
 
     def _is_cancelled(self, batch_id: str, alarm_id: str) -> bool:

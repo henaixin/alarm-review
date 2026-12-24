@@ -28,9 +28,12 @@
       <aside class="result-panel panel" aria-label="复核结果">
         <div class="panel-heading"><h2>复核结果</h2><span id="analysis-status" class="status">未分析</span></div>
         <p class="muted">队列状态：<span id="queue-status">—</span></p>
+        <p class="muted">CRIP 状态：<span id="crip-sync-status">未同步</span></p>
+        <p id="crip-sync-error" class="sync-error" role="alert"></p>
         <div id="ai-result" class="result-card"><strong>AI 结论</strong><p id="ai-summary">尚未运行 AI 分析</p><p id="ai-reason" class="muted"></p></div>
         <p id="saved-provider" class="muted">Provider：未配置</p>
         <button id="analyze" class="primary action" disabled>运行 AI 分析</button>
+        <button id="retry-sync" class="action" hidden>重试 CRIP 同步</button>
         <label class="note-label" for="review-note">人工备注</label>
         <textarea id="review-note" maxlength="2000" placeholder="记录复核依据"></textarea>
         <div class="verdict-actions"><button data-verdict="positive">正报</button><button data-verdict="negative">误报</button><button data-verdict="uncertain">存疑</button></div>

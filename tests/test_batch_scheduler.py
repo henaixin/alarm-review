@@ -100,6 +100,34 @@ async def test_retryable_failure_is_persisted_for_later_retry(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_scheduler_syncs_completed_review_result(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch("状态同步批次")
+    alarm = AlarmRecord.from_crip({"data_id": "scheduler-sync"})
+    store.add_to_batch(batch_id, [alarm])
+    synced = []
+
+    class StatusRecorder:
+        async def sync_review(self, value, verdict):
+            synced.append((value.alarm_id, verdict))
+            return {"status": "synced"}
+
+    async def analyzer(_alarm):
+        return {"verdict": "negative", "confidence": 0.2}
+
+    scheduler = BatchScheduler(store, analyzer, status_service=StatusRecorder())
+    scheduler.start()
+    for _ in range(100):
+        if store.get_batch(batch_id)[0].status == "completed":
+            break
+        await asyncio.sleep(0.01)
+    scheduler.stop()
+
+    assert synced == [("scheduler-sync", "negative")]
+    assert store.latest_analysis("scheduler-sync")["result"]["verdict"] == "negative"
+
+
+@pytest.mark.anyio
 async def test_cancelled_running_item_discards_result(tmp_path):
     store = LocalStore(tmp_path / "review.sqlite3")
     batch_id = store.create_batch("运行中取消")
