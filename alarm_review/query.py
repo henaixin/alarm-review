@@ -16,16 +16,37 @@ class AlarmQueryService:
         self.store = store
 
     async def search(self, query: dict[str, Any]) -> dict[str, Any]:
-        alarms, total = await self.crip.search(query)
+        human_review = query.get("human_review")
+        filters = {key: value for key, value in query.items() if key != "human_review"}
+        candidates = await self.crip.search_candidates(filters)
         items = []
-        for alarm in alarms:
+        for alarm in candidates.items:
             self.store.upsert_alarm(alarm)
             items.append(self._public_alarm(alarm))
+        if human_review:
+            items = [
+                item for item in items
+                if item["local_status"]["human_review"] == human_review
+            ]
+        page = max(1, int(query.get("current", 1)))
+        page_size = max(1, int(query.get("page_size", 50)))
+        start = (page - 1) * page_size
+        available_total = len(items)
+        total = available_total if human_review else candidates.total
         return {
-            "items": items,
+            "items": items[start:start + page_size],
             "total": total,
-            "page": int(query.get("current", 1)),
-            "page_size": int(query.get("page_size", len(items))),
+            "candidate_total": candidates.candidate_total,
+            "available_total": available_total,
+            "truncated": candidates.truncated,
+            "truncation_message": (
+                "匹配结果超过 10,000 条候选上限，仅加载前 10,000 条，请缩小筛选范围。"
+                if candidates.truncated else None
+            ),
+            "page": page,
+            "page_size": page_size,
+            "total_pages": (available_total + page_size - 1) // page_size,
+            "has_next": start + page_size < available_total,
         }
 
     async def options(self) -> dict[str, list[dict[str, str]]]:
@@ -34,13 +55,14 @@ class AlarmQueryService:
         )
         return {
             "cameras": [self._option(item) for item in cameras],
-            "algorithms": [self._option(item) for item in algorithms],
+            "algorithms": [self._option(item, algorithm=True) for item in algorithms],
             "tasks": [self._option(item) for item in tasks],
         }
 
     @staticmethod
-    def _option(item: OptionItem) -> dict[str, str]:
-        return {"id": item.id, "name": item.name}
+    def _option(item: OptionItem, *, algorithm: bool = False) -> dict[str, str]:
+        name = f"{item.id}:{item.name}" if algorithm else item.name
+        return {"id": item.id, "name": name}
 
     def _public_alarm(self, alarm: AlarmRecord) -> dict[str, Any]:
         analysis = self.store.latest_analysis(alarm.alarm_id)

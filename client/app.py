@@ -241,34 +241,19 @@ async def alarms(
         start = (current - 1) * page_size
         return {"items": rows[start:start + page_size], "total": len(rows),
                 "page": current, "page_size": page_size,
-                "has_next": start + page_size < len(rows)}
+                "candidate_total": len(rows), "available_total": len(rows),
+                "total_pages": (len(rows) + page_size - 1) // page_size,
+                "has_next": start + page_size < len(rows), "truncated": False,
+                "truncation_message": None}
     query = {"start_date": start_date, "end_date": end_date, "camera": camera_id,
              "algorithm_id": algorithm_id, "task_id": task_id, "alert_type": alert_type,
              "degree": degree, "handle_status": handle_status, "archived": archived,
+             "human_review": human_review,
              "current": current, "page_size": page_size}
     try:
-        if human_review:
-            query["current"] = 1
-            query["page_size"] = 200
-            first_page = await query_service.search({k: v for k, v in query.items() if v is not None})
-            all_items = list(first_page["items"])
-            total_platform = first_page["total"]
-            next_page = 2
-            while len(all_items) < total_platform:
-                page = await query_service.search({**{k: v for k, v in query.items() if v is not None},
-                                                   "current": next_page})
-                all_items.extend(page["items"])
-                next_page += 1
-            matching = [row for row in all_items if row["local_status"]["human_review"] == human_review]
-            start = (current - 1) * page_size
-            result = {"items": matching[start:start + page_size], "total": len(matching),
-                      "page": current, "page_size": page_size,
-                      "has_next": start + page_size < len(matching)}
-        else:
-            result = await query_service.search({k: v for k, v in query.items() if v is not None})
+        result = await query_service.search({k: v for k, v in query.items() if v is not None})
     except (CripError, OSError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
-    result["has_next"] = current * page_size < result["total"]
     return result
 
 
@@ -318,7 +303,8 @@ async def review_workbench(batch_id: str | None = Query(default=None), alarm_id:
 async def options():
     if not runtime_config.base or not runtime_config.username or not runtime_config.password:
         return {"cameras": [{"id": "cam-1", "name": "展厅右"}, {"id": "cam-2", "name": "仓库入口"}],
-                "algorithms": [{"id": "alg-1", "name": "人员入侵识别"}, {"id": "alg-2", "name": "烟火识别"}],
+                "algorithms": [{"id": "alg-1", "name": "alg-1:人员入侵识别"},
+                               {"id": "alg-2", "name": "alg-2:烟火识别"}],
                 "tasks": [{"id": "task-1", "name": "默认任务"}]}
     try:
         return await query_service.options()

@@ -14,6 +14,8 @@ from .domain import AlarmRecord
 from .sm2 import sm2_encrypt_b64
 
 USER_AGENT = "alarm-review/0.2"
+DIRECTORY_PAGE_SIZE = 200
+MAX_SEARCH_CANDIDATES = 10_000
 
 
 class CripError(RuntimeError):
@@ -24,6 +26,16 @@ class CripError(RuntimeError):
 class OptionItem:
     id: str
     name: str
+
+
+@dataclass(frozen=True)
+class AlarmSearchResult:
+    """Candidate alarms loaded for one filter set."""
+
+    items: list[AlarmRecord]
+    total: int
+    candidate_total: int
+    truncated: bool
 
 
 def stable_alarm_id(row: dict[str, Any]) -> str:
@@ -50,6 +62,23 @@ def _records(payload: Any) -> list[dict[str, Any]]:
         if found:
             return found
     return []
+
+
+def _payload_total(payload: Any) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("total", "total_count", "count"):
+        value = payload.get(key)
+        if value is not None:
+            try:
+                return max(0, int(value))
+            except (TypeError, ValueError):
+                continue
+    for key in ("data", "result"):
+        nested = _payload_total(payload.get(key))
+        if nested is not None:
+            return nested
+    return None
 
 
 def _options(rows: list[dict[str, Any]], name_keys: tuple[str, ...], id_keys: tuple[str, ...]) -> list[OptionItem]:
@@ -127,33 +156,113 @@ class CripAdapter:
             raise CripError(f"CRIP_REQUEST_HTTP_{response.status_code}")
         return response
 
-    async def search(self, query: dict[str, Any]) -> tuple[list[AlarmRecord], int]:
+    async def _search_page(self, query: dict[str, Any]) -> tuple[list[AlarmRecord], int | None]:
         body = {key: value for key, value in query.items() if value not in (None, "")}
         body.setdefault("current", 1)
         body.setdefault("page_size", 50)
         response = await self.request("POST", "/cb/log/search", json=body)
         payload = response.json()
         rows = [normalize_alarm(row) for row in _records(payload)]
-        total = int(payload.get("total", len(rows))) if isinstance(payload, dict) else len(rows)
-        return rows, total
+        return rows, _payload_total(payload)
+
+    async def search(self, query: dict[str, Any]) -> tuple[list[AlarmRecord], int]:
+        rows, total = await self._search_page(query)
+        return rows, total if total is not None else len(rows)
+
+    async def search_candidates(
+        self,
+        query: dict[str, Any],
+        *,
+        max_candidates: int = MAX_SEARCH_CANDIDATES,
+    ) -> AlarmSearchResult:
+        """Load matching history for local pagination up to the safety limit."""
+        if max_candidates < 1:
+            raise ValueError("max_candidates must be positive")
+        filters = {
+            key: value for key, value in query.items()
+            if key not in {"current", "page_size", "scan_page_size"}
+            and value not in (None, "")
+        }
+        page_size = min(
+            max_candidates,
+            max(1, int(query.get("scan_page_size", DIRECTORY_PAGE_SIZE))),
+        )
+        page = 1
+        rows: list[AlarmRecord] = []
+        total: int | None = None
+        exhausted = False
+        while len(rows) < max_candidates:
+            page_rows, page_total = await self._search_page({
+                **filters,
+                "current": page,
+                "page_size": page_size,
+            })
+            if page_total is not None:
+                total = page_total
+            if not page_rows:
+                exhausted = True
+                break
+            remaining = max_candidates - len(rows)
+            rows.extend(page_rows[:remaining])
+            if total is not None and len(rows) >= total:
+                exhausted = True
+                break
+            if total is None and len(page_rows) < page_size:
+                exhausted = True
+                break
+            page += 1
+
+        resolved_total = total if total is not None else len(rows)
+        truncated = resolved_total > len(rows) or not exhausted
+        return AlarmSearchResult(rows, resolved_total, len(rows), truncated)
 
     async def cameras(self) -> list[OptionItem]:
         return await self._options("/usm/camera/list", ("camera_name", "name"), ("camera_uuid", "camera_id", "uuid", "id"))
 
     async def algorithms(self) -> list[OptionItem]:
-        response = await self.request("GET", "/am/algorithm/installed/list", params={"current": 1, "page_size": 200})
-        rows = _records(response.json())
-        if not rows:
-            response = await self.request("GET", "/am/algorithm/library/list", params={"current": 1, "page_size": 200})
-            rows = _records(response.json())
-        return _options(rows, ("algorithm_name", "name"), ("algorithm_id", "uuid", "id"))
+        try:
+            rows = await self._options(
+                "/am/algorithm/installed/list",
+                ("algorithm_name", "name"),
+                ("algorithm_id", "uuid", "id"),
+            )
+        except CripError:
+            rows = []
+        if rows:
+            return rows
+        return await self._options(
+            "/am/algorithm/library/list",
+            ("algorithm_name", "name"),
+            ("algorithm_id", "uuid", "id"),
+        )
 
     async def tasks(self) -> list[OptionItem]:
         return await self._options("/vam/stream/jobs", ("job_name", "name"), ("id", "job_id", "uuid"))
 
     async def _options(self, path: str, names: tuple[str, ...], ids: tuple[str, ...]) -> list[OptionItem]:
-        response = await self.request("GET", path, params={"current": 1, "page_size": 200})
-        return _options(_records(response.json()), names, ids)
+        result: list[OptionItem] = []
+        seen: set[str] = set()
+        page = 1
+        while len(result) < MAX_SEARCH_CANDIDATES:
+            response = await self.request(
+                "GET", path, params={"current": page, "page_size": DIRECTORY_PAGE_SIZE}
+            )
+            payload = response.json()
+            rows = _records(payload)
+            page_items = _options(rows, names, ids)
+            for item in page_items:
+                if item.id not in seen:
+                    seen.add(item.id)
+                    result.append(item)
+            total = _payload_total(payload)
+            if not rows or len(result) >= MAX_SEARCH_CANDIDATES:
+                break
+            if total is not None and len(result) >= total:
+                break
+            if total is None and len(rows) < DIRECTORY_PAGE_SIZE:
+                break
+            page += 1
+        return result
 
     async def image(self, path: str) -> bytes:
         """Fetch a JPEG from a CRIP relative media path."""

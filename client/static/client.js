@@ -1,5 +1,24 @@
-const state = {items: [], itemsById: new Map(), selected: new Set(), page: 1, pageSize: 50, total: 0, hasNext: false};
+const state = {items: [], itemsById: new Map(), selected: new Set(), page: 1, pageSize: 50,
+  total: 0, candidateTotal: 0, totalPages: 0, hasNext: false, truncated: false};
 const $ = id => document.getElementById(id);
+let requestSequence = 0;
+
+function populateOptions(selectId, values, emptyLabel) {
+  const select = $(selectId);
+  const selected = select.value;
+  select.replaceChildren(new Option(emptyLabel, ''));
+  (values || []).forEach(value => select.append(new Option(value.name, value.id)));
+  if ([...select.options].some(option => option.value === selected)) select.value = selected;
+}
+
+async function loadOptions() {
+  const response = await fetch('/api/options');
+  if (!response.ok) throw new Error('options failed');
+  const data = await response.json();
+  populateOptions('camera', data.cameras, '全部摄像头');
+  populateOptions('algorithm', data.algorithms, '全部算法');
+  populateOptions('task', data.tasks, '全部任务');
+}
 
 function query() {
   const params = new URLSearchParams({current: state.page, page_size: state.pageSize});
@@ -18,14 +37,30 @@ function refreshSummary() {
   $('batch').disabled = !state.selected.size;
   $('previous-page').disabled = state.page === 1;
   $('next-page').disabled = !state.hasNext;
-  $('page-status').textContent = '第 ' + state.page + ' 页，每页 ' + state.pageSize + ' 条';
+  $('page-number').value = state.page;
+  $('page-number').max = Math.max(state.totalPages, 1);
+  $('page-size').value = state.pageSize;
+  $('page-status').textContent = '第 ' + state.page + ' 页，共 ' + Math.max(state.totalPages, 1) + ' 页';
+  $('query-notice').hidden = !state.truncated;
+  $('query-notice').textContent = state.truncated
+    ? '匹配结果超过 10,000 条候选上限，仅加载前 ' + state.candidateTotal + ' 条，请缩小筛选范围。'
+    : '';
+}
+
+function algorithmLabel(algorithm) {
+  if (!algorithm) return '';
+  const id = algorithm.id || '';
+  const name = algorithm.name || '';
+  if (!id) return name;
+  if (!name) return id;
+  return name.startsWith(id + ':') ? name : id + ':' + name;
 }
 
 function showDetail(item) {
   if (!item) return;
   $('detail-title').textContent = item.alert_type || '告警详情';
   $('detail-meta').textContent = (item.created_at || '未知时间') + ' · '
-    + (item.camera?.name || '未知摄像头') + ' · ' + (item.algorithm?.name || '未知算法');
+    + (item.camera?.name || '未知摄像头') + ' · ' + (algorithmLabel(item.algorithm) || '未知算法');
   $('detail-workbench').href = '/workbench?alarm_id=' + encodeURIComponent(item.alarm_id);
   const image = $('detail-image');
   const error = $('detail-image-error');
@@ -57,7 +92,7 @@ function render() {
     tr.append(selectCell);
     addCell(item.created_at || '');
     addCell(item.camera?.name || '');
-    addCell(item.algorithm?.name || '');
+    addCell(algorithmLabel(item.algorithm));
     addCell(item.alert_type || '');
     const degreeCell = document.createElement('td');
     const degreeTag = document.createElement('span');
@@ -98,6 +133,7 @@ function render() {
 }
 
 async function load(resetSelection = false) {
+  const sequence = ++requestSequence;
   $('loading').hidden = false;
   $('empty').hidden = true;
   $('error').hidden = true;
@@ -105,12 +141,16 @@ async function load(resetSelection = false) {
     const response = await fetch('/api/alarms?' + query());
     if (!response.ok) throw new Error('query failed');
     const data = await response.json();
+    if (sequence !== requestSequence) return;
     state.items = data.items || [];
     state.items.forEach(item => state.itemsById.set(item.alarm_id, item));
     state.total = data.total || 0;
+    state.candidateTotal = data.candidate_total || state.items.length;
+    state.totalPages = data.total_pages || 0;
     state.page = data.page || state.page;
     state.pageSize = data.page_size || state.pageSize;
     state.hasNext = Boolean(data.has_next);
+    state.truncated = Boolean(data.truncated);
     if (resetSelection) {
       state.selected.clear();
       state.itemsById.clear();
@@ -141,6 +181,19 @@ async function createBatch() {
 $('search').onclick = () => { state.page = 1; load(true); };
 $('previous-page').onclick = () => { if (state.page > 1) { state.page -= 1; load(); } };
 $('next-page').onclick = () => { if (state.hasNext) { state.page += 1; load(); } };
+$('go-page').onclick = () => {
+  const page = Number.parseInt($('page-number').value, 10);
+  if (Number.isInteger(page)) {
+    state.page = Math.max(1, Math.min(page, Math.max(state.totalPages, 1)));
+    load();
+  }
+};
+$('page-number').onkeydown = event => { if (event.key === 'Enter') $('go-page').click(); };
+$('page-size').onchange = () => {
+  state.pageSize = Number.parseInt($('page-size').value, 10);
+  state.page = 1;
+  load();
+};
 $('select-page').onclick = () => { state.items.forEach(item => state.selected.add(item.alarm_id)); render(); };
 $('clear-selection').onclick = () => { state.selected.clear(); render(); };
 $('select-all').onchange = () => {
@@ -188,6 +241,7 @@ $('settings-form').onsubmit = async event => {
   $('config-message').textContent = response.ok
     ? (result.configured ? '已保存，正在连接' : '已保存，但当前 Provider 未配置 Key')
     : (result.detail || '保存失败');
-  if (response.ok) { settingsDialog.close(); state.page = 1; load(true); }
+  if (response.ok) { settingsDialog.close(); state.page = 1; loadOptions().catch(() => {}); load(true); }
 };
+loadOptions().catch(() => {});
 load(true);

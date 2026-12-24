@@ -14,6 +14,10 @@ def test_query_page_is_utf8_and_has_selection_controls():
     assert 'id="start-date"' in response.text
     assert 'id="task"' in response.text
     assert 'id="degree"' in response.text
+    assert 'id="page-number"' in response.text
+    assert 'id="page-size"' in response.text
+    assert 'id="go-page"' in response.text
+    assert 'id="query-notice"' in response.text
 
 
 def test_static_assets_are_served():
@@ -98,3 +102,10 @@ def test_query_page_exposes_detail_and_provider_configuration_fields():
     assert 'id="detail-dialog"' in page
     assert 'id="config-provider"' in page
     assert 'id="config-alibaba-key"' in page
+
+
+def test_query_page_loads_dynamic_crip_options():
+    source = client_app.ROOT.joinpath("static", "client.js").read_text(encoding="utf-8")
+    assert "fetch('/api/options')" in source
+    assert "new Option(value.name, value.id)" in source
+    assert "name.startsWith(id + ':')" in source

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -41,4 +43,38 @@ async def test_search_returns_stable_schema_and_persists(tmp_path):
     assert result["items"][0]["alarm_id"] == "snowflake-7"
     assert result["items"][0]["local_status"]["human_review"] == "pending"
     assert store.get_batch("missing") is None
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_search_service_paginates_the_full_candidate_set(tmp_path):
+    def handler(request):
+        current = int(json.loads(request.content)["current"])
+        if current > 3:
+            return httpx.Response(200, json={"data": [], "total": 3})
+        return httpx.Response(
+            200,
+            json={
+                "data": [{
+                    "data_id": f"page-{current}",
+                    "camera_uuid": "cam-1",
+                    "camera_name": "大厅",
+                }],
+                "total": 3,
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    adapter = CripAdapter(Config(), client)
+    adapter.token = "token"
+    store = LocalStore(tmp_path / "review.sqlite3")
+
+    result = await AlarmQueryService(adapter, store).search({"current": 2, "page_size": 1})
+
+    assert result["items"][0]["alarm_id"] == "page-2"
+    assert result["total"] == 3
+    assert result["candidate_total"] == 3
+    assert result["total_pages"] == 3
+    assert result["has_next"] is True
+    assert result["truncated"] is False
     await client.aclose()
