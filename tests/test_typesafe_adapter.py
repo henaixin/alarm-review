@@ -20,9 +20,23 @@ def test_normalize_photo_clamps_dimensions():
     assert max(normalized.size) == 1280
 
 
-def test_parse_result_uses_thresholds():
-    result = parse_result({"answers": {"target_present": {"noul": 0.9}}})
-    assert result["verdict"] == "positive"
+@pytest.mark.parametrize(
+    ("score", "expected"),
+    [(0.8, "positive"), (0.7, "negative"), (0.75, "uncertain")],
+)
+def test_parse_result_uses_thresholds_at_both_boundaries(score, expected):
+    result = parse_result({"answers": {"target_present": {"noul": score}}})
+    assert result["verdict"] == expected
+
+
+@pytest.mark.parametrize("positive, negative", [(0.7, 0.7), (0.6, 0.7), (-0.1, 0.7), (1.1, 0.7)])
+def test_parse_result_rejects_invalid_thresholds(positive, negative):
+    with pytest.raises(ValueError, match="Invalid review thresholds"):
+        parse_result(
+            {"answers": {"target_present": {"noul": 0.8}}},
+            positive=positive,
+            negative=negative,
+        )
 
 
 @pytest.mark.anyio

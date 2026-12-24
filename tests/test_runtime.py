@@ -16,6 +16,32 @@ def test_runtime_requires_all_credentials(tmp_path, monkeypatch):
     assert from_environment(LocalStore(tmp_path / "review.sqlite3")) is None
 
 
+def test_runtime_defaults_to_confirmed_review_thresholds():
+    settings = RuntimeConfig("", "admin", "", "fingerprint")
+
+    assert settings.positive == 0.8
+    assert settings.negative == 0.7
+
+
+@pytest.mark.parametrize("positive, negative", [(0.7, 0.7), (0.6, 0.7), (0, -0.1), (1.1, 0.7)])
+def test_runtime_rejects_overlapping_or_out_of_range_thresholds(positive, negative):
+    with pytest.raises(ValueError, match="Invalid review thresholds"):
+        RuntimeConfig("", "admin", "", "fingerprint", positive=positive, negative=negative)
+
+
+def test_runtime_reads_thresholds_from_file(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "ai:\n  positive_threshold: 0.9\n  negative_threshold: 0.4\n",
+        encoding="utf-8",
+    )
+
+    settings = RuntimeConfig.from_file(config)
+
+    assert settings.positive == 0.9
+    assert settings.negative == 0.4
+
+
 def test_runtime_builds_without_network(tmp_path, monkeypatch):
     for key, value in {
         "CRIP_URL": "http://crip.test",

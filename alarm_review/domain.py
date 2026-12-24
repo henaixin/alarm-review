@@ -101,3 +101,5 @@ class ReviewBatch:
     excluded_count: int = 0
     excluded: list[dict[str, str]] = field(default_factory=list)
     truncated: bool = False
+    positive_threshold: float = 0.8
+    negative_threshold: float = 0.7

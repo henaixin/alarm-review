@@ -16,6 +16,7 @@ from alarm_review.domain import AlarmRecord
 from alarm_review.query import AlarmQueryService
 from alarm_review.review import ReviewService
 from alarm_review.runtime import Runtime, RuntimeConfig, create_runtime
+from alarm_review.typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD
 from alarm_review.storage import LocalStore
 
 ROOT = Path(__file__).parent
@@ -42,7 +43,9 @@ def scheduler() -> BatchScheduler:
     if _scheduler is None or _scheduler.store is not store:
         if _scheduler is not None:
             _scheduler.stop()
-        _scheduler = BatchScheduler(store, review_service.analyzer)
+        _scheduler = BatchScheduler(
+            store, review_service.analyzer, analyzer_factory=review_service.analyzer_for_thresholds
+        )
     return _scheduler
 
 
@@ -95,6 +98,8 @@ class ConnectionConfig(BaseModel):
     password: str = Field(default="", max_length=500)
     provider: Literal["typesafe", "alibaba"] | None = None
     providers: dict[Literal["typesafe", "alibaba"], ProviderInput] = Field(default_factory=dict)
+    positive_threshold: float | None = Field(default=None, ge=0, le=1)
+    negative_threshold: float | None = Field(default=None, ge=0, le=1)
 
 
 def config_path() -> Path:
@@ -115,8 +120,19 @@ def apply_connection_config(values: ConnectionConfig) -> None:
     if values.password:
         platform["password"] = values.password
     payload["platform"] = platform
-    ai = {"provider": values.provider or (payload.get("ai") or {}).get("provider", "typesafe")}
-    existing = (payload.get("ai") or {}).get("providers") or {}
+    existing_ai = payload.get("ai") or {}
+    ai = {"provider": values.provider or existing_ai.get("provider", "typesafe")}
+    ai["positive_threshold"] = (
+        values.positive_threshold
+        if values.positive_threshold is not None
+        else float(existing_ai.get("positive_threshold", DEFAULT_POSITIVE_THRESHOLD))
+    )
+    ai["negative_threshold"] = (
+        values.negative_threshold
+        if values.negative_threshold is not None
+        else float(existing_ai.get("negative_threshold", DEFAULT_NEGATIVE_THRESHOLD))
+    )
+    existing = existing_ai.get("providers") or {}
     providers = {}
     for name in ("typesafe", "alibaba"):
         submitted = values.providers.get(name)
@@ -271,6 +287,8 @@ async def get_config():
         "configured": bool(runtime_config.base and runtime_config.username and
                             runtime_config.password and active_key),
         "provider": runtime_config.provider,
+        "positive_threshold": runtime_config.positive,
+        "negative_threshold": runtime_config.negative,
         "providers": provider_values,
     }
 
@@ -352,7 +370,13 @@ async def review_workbench(batch_id: str | None = Query(default=None), alarm_id:
         item["ai_error"] = analysis["error"] if analysis else None
         item["review"] = store.get_review(alarm_id)
         item["queue_status"] = "not_queued"
-        return {"batch_id": None, "batch_status": None, "items": [item]}
+        return {
+            "batch_id": None,
+            "batch_status": None,
+            "positive_threshold": None,
+            "negative_threshold": None,
+            "items": [item],
+        }
     if selected is None:
         return {"batch_id": None, "items": []}
     batch, alarm_ids = selected
@@ -368,7 +392,13 @@ async def review_workbench(batch_id: str | None = Query(default=None), alarm_id:
             item["review"] = store.get_review(item_alarm_id)
             item["queue_status"] = store.get_batch_item_status(batch.batch_id, item_alarm_id) or "queued"
             items.append(item)
-    return {"batch_id": batch.batch_id, "batch_status": batch.status, "items": items}
+    return {
+        "batch_id": batch.batch_id,
+        "batch_status": batch.status,
+        "positive_threshold": batch.positive_threshold,
+        "negative_threshold": batch.negative_threshold,
+        "items": items,
+    }
 
 
 @app.get("/api/options")
@@ -468,6 +498,8 @@ async def create_batch(request: BatchCreate):
                 candidates["items"],
                 filters=filters,
                 matched_count=candidates["matched_count"],
+                positive_threshold=runtime_config.positive,
+                negative_threshold=runtime_config.negative,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
@@ -479,12 +511,25 @@ async def create_batch(request: BatchCreate):
             "name": batch[0].name,
             "status": batch[0].status,
             "item_count": batch[0].item_count,
+            "positive_threshold": batch[0].positive_threshold,
+            "negative_threshold": batch[0].negative_threshold,
             "filters": filters,
             **summary,
         }
-    batch_id = store.create_batch(request.name)
+    batch_id = store.create_batch(
+        request.name,
+        positive_threshold=runtime_config.positive,
+        negative_threshold=runtime_config.negative,
+    )
     batch = store.get_batch(batch_id)
-    return {"batch_id": batch_id, "name": batch[0].name, "status": batch[0].status, "item_count": 0}
+    return {
+        "batch_id": batch_id,
+        "name": batch[0].name,
+        "status": batch[0].status,
+        "item_count": 0,
+        "positive_threshold": batch[0].positive_threshold,
+        "negative_threshold": batch[0].negative_threshold,
+    }
 
 
 @app.post("/api/batches/{batch_id}/items")
@@ -564,6 +609,8 @@ async def get_batch(batch_id: str):
         "created_at": batch.created_at,
         "updated_at": batch.updated_at,
         "item_count": batch.item_count,
+        "positive_threshold": batch.positive_threshold,
+        "negative_threshold": batch.negative_threshold,
         "alarm_ids": item_ids,
         "items": store.get_batch_items(batch_id),
         "filters": batch.filters,

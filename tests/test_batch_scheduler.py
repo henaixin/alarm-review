@@ -39,6 +39,44 @@ async def test_scheduler_claims_each_item_once_and_respects_limit(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_scheduler_runs_batch_items_serially_and_uses_snapshot(tmp_path):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    batch_id = store.create_batch(
+        "阈值快照批次", positive_threshold=0.95, negative_threshold=0.4
+    )
+    alarms = [AlarmRecord.from_crip({"data_id": f"serial-{index}"}) for index in range(3)]
+    store.add_to_batch(batch_id, alarms)
+    active = 0
+    peak = 0
+    seen_thresholds = []
+
+    def analyzer_factory(positive, negative):
+        seen_thresholds.append((positive, negative))
+
+        async def analyzer(_alarm):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return {"verdict": "uncertain"}
+
+        return analyzer
+
+    scheduler = BatchScheduler(store, None, concurrency=3, analyzer_factory=analyzer_factory)
+    scheduler.start()
+    for _ in range(100):
+        if store.get_batch(batch_id)[0].status == "completed":
+            break
+        await asyncio.sleep(0.01)
+    scheduler.stop()
+
+    assert store.get_batch(batch_id)[0].status == "completed"
+    assert peak == 1
+    assert seen_thresholds == [(0.95, 0.4)] * 3
+
+
+@pytest.mark.anyio
 async def test_retryable_failure_is_persisted_for_later_retry(tmp_path):
     store = LocalStore(tmp_path / "review.sqlite3")
     batch_id = store.create_batch("重试批次")

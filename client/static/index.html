@@ -63,6 +63,10 @@
         <label>Model<select id="config-alibaba-model"><option>qwen-vl-max</option><option>qwen-vl-plus</option><option>qwen-vl-max-latest</option></select></label>
         <label>Endpoint<input id="config-alibaba-endpoint" readonly value="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"></label>
       </fieldset>
+      <fieldset><legend>复核阈值</legend>
+        <label>正报阈值<input id="config-positive-threshold" type="number" min="0" max="1" step="0.01" value="0.8" required></label>
+        <label>误报阈值<input id="config-negative-threshold" type="number" min="0" max="1" step="0.01" value="0.7" required></label>
+      </fieldset>
       <p id="config-message" role="status"></p>
       <button value="cancel">取消</button><button id="save-config" class="primary" value="default">保存并连接</button>
     </form>

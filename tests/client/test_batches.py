@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 import client.app as client_app
 from alarm_review.domain import AlarmRecord
+from alarm_review.runtime import RuntimeConfig
 from alarm_review.storage import LocalStore
 
 
@@ -133,3 +134,25 @@ def test_batch_create_rejects_truncated_filter_result(tmp_path, monkeypatch):
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "BATCH_QUERY_TRUNCATED"
     assert store.latest_batch() is None
+
+
+def test_new_batches_capture_current_global_thresholds(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+    monkeypatch.setattr(
+        client_app,
+        "runtime_config",
+        RuntimeConfig("", "admin", "", "fingerprint", positive=0.9, negative=0.4),
+    )
+
+    with TestClient(client_app.app) as client:
+        first = client.post("/api/batches", json={"name": "旧阈值"})
+        monkeypatch.setattr(
+            client_app,
+            "runtime_config",
+            RuntimeConfig("", "admin", "", "fingerprint", positive=0.85, negative=0.5),
+        )
+        second = client.post("/api/batches", json={"name": "新阈值"})
+
+    assert (first.json()["positive_threshold"], first.json()["negative_threshold"]) == (0.9, 0.4)
+    assert (second.json()["positive_threshold"], second.json()["negative_threshold"]) == (0.85, 0.5)

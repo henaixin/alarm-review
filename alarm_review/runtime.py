@@ -14,7 +14,14 @@ from .alibaba import ALIBABA_MODELS, AlibabaAdapter
 from .crip import CripAdapter, CripError
 from .review import ReviewService
 from .storage import LocalStore
-from .typesafe import ENDPOINT as TYPESAFE_ENDPOINT, MODELS as TYPESAFE_MODELS, TypeSafeAdapter
+from .typesafe import (
+    DEFAULT_NEGATIVE_THRESHOLD,
+    DEFAULT_POSITIVE_THRESHOLD,
+    ENDPOINT as TYPESAFE_ENDPOINT,
+    MODELS as TYPESAFE_MODELS,
+    TypeSafeAdapter,
+    validate_thresholds,
+)
 
 
 def _default_alibaba_endpoint() -> str:
@@ -47,8 +54,8 @@ class RuntimeConfig:
     alibaba_key: str = ""
     alibaba_endpoint: str = ""
     alibaba_model: str = ""
-    positive: float = 0.7
-    negative: float = 0.3
+    positive: float = DEFAULT_POSITIVE_THRESHOLD
+    negative: float = DEFAULT_NEGATIVE_THRESHOLD
     database: Path = Path(".data/reviews.sqlite3")
     providers: Mapping[str, ProviderConfig] = field(default_factory=dict)
 
@@ -76,8 +83,9 @@ class RuntimeConfig:
             if name not in {"typesafe", "alibaba"}:
                 raise ValueError(f"Invalid review provider: {name}")
             _validate_provider(name, config)
-        if not 0 <= self.negative < self.positive <= 1:
-            raise ValueError("Invalid TypeSafe thresholds")
+        positive, negative = validate_thresholds(self.positive, self.negative)
+        object.__setattr__(self, "positive", positive)
+        object.__setattr__(self, "negative", negative)
 
     def provider_config(self, name: str | None = None) -> ProviderConfig:
         return self.providers.get(name or self.provider, ProviderConfig())
@@ -117,7 +125,8 @@ class RuntimeConfig:
             _secret(platform, "password", "password_env"),
             str(platform.get("fingerprint") or os.getenv("CRIP_FINGERPRINT", "7E#2p9!kLmNqR$sT&vWxYz@2024")),
             typesafe.api_key, selected, alibaba.api_key, alibaba.endpoint, alibaba.model,
-            float(ai.get("positive_threshold", "0.7")), float(ai.get("negative_threshold", "0.3")),
+            float(ai.get("positive_threshold", DEFAULT_POSITIVE_THRESHOLD)),
+            float(ai.get("negative_threshold", DEFAULT_NEGATIVE_THRESHOLD)),
             database_path, providers,
         )
 
@@ -142,8 +151,14 @@ class RuntimeConfig:
             os.getenv("CRIP_FINGERPRINT", "7E#2p9!kLmNqR$sT&vWxYz@2024"),
             active.api_key, selected, providers["alibaba"].api_key,
             providers["alibaba"].endpoint, providers["alibaba"].model,
-            float(os.getenv("TYPESAFE_POSITIVE_THRESHOLD", "0.7")),
-            float(os.getenv("TYPESAFE_NEGATIVE_THRESHOLD", "0.3")),
+            float(os.getenv(
+                "ALARM_REVIEW_POSITIVE_THRESHOLD",
+                os.getenv("TYPESAFE_POSITIVE_THRESHOLD", str(DEFAULT_POSITIVE_THRESHOLD)),
+            )),
+            float(os.getenv(
+                "ALARM_REVIEW_NEGATIVE_THRESHOLD",
+                os.getenv("TYPESAFE_NEGATIVE_THRESHOLD", str(DEFAULT_NEGATIVE_THRESHOLD)),
+            )),
             Path(os.getenv("ALARM_REVIEW_DATABASE", str(Path(os.getenv("LOCALAPPDATA", ".data")) / "AlarmReview" / "reviews.sqlite3"))),
             providers,
         )
@@ -159,7 +174,22 @@ def from_environment(store: LocalStore) -> Runtime | None:
     platform.base, platform.username = settings.base, settings.username
     platform.password, platform.fingerprint_key = settings.password, settings.fingerprint_key
     crip = CripAdapter(platform, client)
-    return Runtime(crip, ReviewService(store, _build_analyzer(settings, client, _photo_provider(crip))), client)
+    photo_provider = _photo_provider(crip)
+
+    def analyzer_factory(positive: float, negative: float):
+        return _build_analyzer(
+            settings, client, photo_provider, positive=positive, negative=negative
+        )
+
+    return Runtime(
+        crip,
+        ReviewService(
+            store,
+            analyzer_factory(settings.positive, settings.negative),
+            analyzer_factory,
+        ),
+        client,
+    )
 
 
 def create_runtime(config: RuntimeConfig | None = None, *, client=None, analyzer=None) -> Runtime:
@@ -170,8 +200,18 @@ def create_runtime(config: RuntimeConfig | None = None, *, client=None, analyzer
     platform.password, platform.fingerprint_key = settings.password, settings.fingerprint_key
     crip = CripAdapter(platform, client)
     store = LocalStore(settings.database)
-    analyzer = analyzer if analyzer is not None else _build_analyzer(settings, client, _photo_provider(crip))
-    return Runtime(crip, ReviewService(store, analyzer), client)
+    photo_provider = _photo_provider(crip)
+
+    def analyzer_factory(positive: float, negative: float):
+        return _build_analyzer(
+            settings, client, photo_provider, positive=positive, negative=negative
+        )
+
+    if analyzer is None:
+        analyzer = analyzer_factory(settings.positive, settings.negative)
+    else:
+        analyzer_factory = None
+    return Runtime(crip, ReviewService(store, analyzer, analyzer_factory), client)
 
 
 def _default_model(name: str) -> str:
@@ -216,13 +256,25 @@ def _photo_provider(crip: CripAdapter):
     return fetch
 
 
-def _build_analyzer(settings: RuntimeConfig, client, photo_provider):
+def _build_analyzer(
+    settings: RuntimeConfig,
+    client,
+    photo_provider,
+    *,
+    positive: float | None = None,
+    negative: float | None = None,
+):
     config = settings.provider_config()
     if not config.api_key:
         return None
+    positive = settings.positive if positive is None else positive
+    negative = settings.negative if negative is None else negative
     if settings.provider == "alibaba":
-        return AlibabaAdapter(client, config.api_key, config.endpoint, config.model).analyzer(photo_provider)
+        return AlibabaAdapter(
+            client, config.api_key, config.endpoint, config.model,
+            positive=positive, negative=negative,
+        ).analyzer(photo_provider)
     return TypeSafeAdapter(
         client, config.api_key, endpoint=config.endpoint, model=config.model,
-        positive=settings.positive, negative=settings.negative,
+        positive=positive, negative=negative,
     ).analyzer(photo_provider)

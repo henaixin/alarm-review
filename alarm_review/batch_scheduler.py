@@ -3,15 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-import os
 from collections.abc import Awaitable, Callable
 
 from .domain import AlarmRecord
 from .storage import LocalStore
-
-logger = logging.getLogger(__name__)
-
 
 class RetryableAnalysisError(RuntimeError):
     """An analyzer failure that can be retried."""
@@ -22,29 +17,23 @@ class FinalAnalysisError(RuntimeError):
 
 
 Analyzer = Callable[[AlarmRecord], Awaitable[dict]]
+AnalyzerFactory = Callable[[float, float], Analyzer | None]
 
 
 def configured_concurrency() -> int:
-    raw_value = os.getenv("ALARM_REVIEW_AI_CONCURRENCY", "3")
-    try:
-        value = int(raw_value)
-    except ValueError:
-        logger.warning("Invalid ALARM_REVIEW_AI_CONCURRENCY=%r, using default 3", raw_value)
-        value = 3
-    if value <= 0:
-        logger.warning("ALARM_REVIEW_AI_CONCURRENCY=%r must be positive, using default 3", raw_value)
-        return 3
-    return value
+    """Return the fixed worker count required for serial batch review."""
+    return 1
 
 
 class BatchScheduler:
     RETRY_DELAYS = (5, 30, 180)
 
     def __init__(self, store: LocalStore, analyzer: Analyzer | None,
-                 concurrency: int | None = None):
+                 concurrency: int | None = None, analyzer_factory: AnalyzerFactory | None = None):
         self.store = store
         self.analyzer = analyzer
-        self.concurrency = concurrency or configured_concurrency()
+        self.analyzer_factory = analyzer_factory
+        self.concurrency = configured_concurrency()
         self._workers: list[asyncio.Task] = []
         self._started = False
 
@@ -77,7 +66,13 @@ class BatchScheduler:
     async def _run_item(self, item: dict) -> None:
         batch_id = item["batch_id"]
         alarm_id = item["alarm_id"]
-        if self.analyzer is None:
+        batch = self.store.get_batch(batch_id)
+        analyzer = self.analyzer
+        if batch is not None and self.analyzer_factory is not None:
+            analyzer = self.analyzer_factory(
+                batch[0].positive_threshold, batch[0].negative_threshold
+            )
+        if analyzer is None:
             self.store.complete_batch_item(batch_id, alarm_id, "failed_final",
                                            "AI_ANALYZER_NOT_CONFIGURED")
             return
@@ -87,7 +82,7 @@ class BatchScheduler:
             return
         job_id = self.store.save_analysis_job(alarm_id, "running")
         try:
-            result = await self.analyzer(alarm)
+            result = await analyzer(alarm)
         except asyncio.CancelledError:
             raise
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:

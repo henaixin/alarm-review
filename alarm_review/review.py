@@ -9,12 +9,24 @@ from .domain import AlarmRecord
 from .storage import LocalStore
 
 Analyzer = Callable[[AlarmRecord], Awaitable[dict[str, Any]]]
+AnalyzerFactory = Callable[[float, float], Analyzer | None]
 
 
 class ReviewService:
-    def __init__(self, store: LocalStore, analyzer: Analyzer | None = None):
+    def __init__(
+        self,
+        store: LocalStore,
+        analyzer: Analyzer | None = None,
+        analyzer_factory: AnalyzerFactory | None = None,
+    ):
         self.store = store
         self.analyzer = analyzer
+        self.analyzer_factory = analyzer_factory
+
+    def analyzer_for_thresholds(self, positive: float, negative: float) -> Analyzer | None:
+        if self.analyzer_factory is None:
+            return self.analyzer
+        return self.analyzer_factory(positive, negative)
 
     def get_alarm(self, alarm_id: str) -> dict[str, Any] | None:
         alarm = self.store.get_alarm(alarm_id)

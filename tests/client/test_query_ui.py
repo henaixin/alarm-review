@@ -105,6 +105,8 @@ def test_query_page_exposes_detail_and_provider_configuration_fields():
     assert 'id="detail-dialog"' in page
     assert 'id="config-provider"' in page
     assert 'id="config-alibaba-key"' in page
+    assert 'id="config-positive-threshold"' in page
+    assert 'id="config-negative-threshold"' in page
 
 
 def test_query_page_loads_dynamic_crip_options():
