@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from alarm_review.crip import CripAdapter, normalize_alarm, stable_alarm_id
+from alarm_review.crip import CripAdapter, CripError, normalize_alarm, stable_alarm_id
 from alarm_review.sm2 import _G
 
 
@@ -85,6 +85,64 @@ def test_adapter_login_search_and_options():
 
 
 @pytest.mark.anyio
+async def test_read_only_transport_error_retries_once():
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.RemoteProtocolError("server disconnected")
+        return httpx.Response(200, json={"data": [{"data_id": "retry-1"}], "total": 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        alarms, total = await adapter.search({"current": 1, "page_size": 50})
+
+    assert calls == 2
+    assert total == 1
+    assert alarms[0].alarm_id == "retry-1"
+
+
+@pytest.mark.anyio
+async def test_read_only_transport_failure_returns_stable_crip_error():
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        raise httpx.RemoteProtocolError("server disconnected")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        with pytest.raises(CripError, match="CRIP_CONNECTION_ERROR"):
+            await adapter.search({"current": 1, "page_size": 50})
+
+    assert calls == 2
+
+
+@pytest.mark.anyio
+async def test_status_write_transport_error_is_not_retried():
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        raise httpx.RemoteProtocolError("server disconnected")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        alarm = normalize_alarm({"data_id": "write-1"})
+        with pytest.raises(CripError, match="CRIP_CONNECTION_ERROR"):
+            await adapter.update_status(alarm, handle_status=1)
+
+    assert calls == 1
+
+
+@pytest.mark.anyio
 async def test_search_candidates_reads_all_pages_and_reports_metadata():
     requests = []
 
@@ -136,8 +194,32 @@ async def test_search_candidates_marks_the_candidate_cap():
 
 
 @pytest.mark.anyio
-async def test_directory_options_are_paged_and_algorithm_name_includes_id():
+async def test_search_candidates_marks_unknown_extra_candidates_as_truncated():
     def handler(request):
+        current = int(json.loads(request.content)["current"])
+        rows = (
+            [{"data_id": "candidate-1"}, {"data_id": "candidate-2"}]
+            if current == 1 else [{"data_id": "candidate-3"}] if current == 2 else []
+        )
+        return httpx.Response(200, json={"data": rows})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        result = await adapter.search_candidates({}, max_candidates=2)
+
+    assert [alarm.alarm_id for alarm in result.items] == ["candidate-1", "candidate-2"]
+    assert result.candidate_total == 2
+    assert result.total == 2
+    assert result.truncated is True
+
+
+@pytest.mark.anyio
+async def test_directory_options_are_paged_and_algorithm_name_includes_id():
+    calls = {}
+
+    def handler(request):
+        calls[request.url.path] = calls.get(request.url.path, 0) + 1
         page = int(request.url.params.get("current", "1"))
         if request.url.path == "/usm/camera/list":
             return httpx.Response(
@@ -162,6 +244,14 @@ async def test_directory_options_are_paged_and_algorithm_name_includes_id():
         from alarm_review.query import AlarmQueryService
         from alarm_review.storage import LocalStore
 
-        options = await AlarmQueryService(adapter, LocalStore(":memory:")).options()
+        service = AlarmQueryService(adapter, LocalStore(":memory:"))
+        options = await service.options()
+        cached_options = await service.options()
 
     assert [item["name"] for item in options["algorithms"]] == ["1:算法-1", "2:算法-2"]
+    assert cached_options == options
+    assert calls == {
+        "/usm/camera/list": 1,
+        "/am/algorithm/installed/list": 2,
+        "/vam/stream/jobs": 1,
+    }

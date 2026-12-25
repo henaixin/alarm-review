@@ -16,6 +16,8 @@ from .sm2 import sm2_encrypt_b64
 USER_AGENT = "alarm-review/0.2"
 DIRECTORY_PAGE_SIZE = 200
 MAX_SEARCH_CANDIDATES = 10_000
+READ_ONLY_POST_PATHS = frozenset({"/cb/log/search"})
+READ_ONLY_RETRY_DELAY_SECONDS = 0.1
 
 
 class CripError(RuntimeError):
@@ -110,10 +112,13 @@ class CripAdapter:
         fingerprint = hmac.new(
             str(fingerprint_key).encode(), USER_AGENT.encode(), hashlib.sha256
         ).hexdigest()
-        key_response = await self.client.get(
-            self._url("/um/get_public_key"),
-            headers={"User-Agent": USER_AGENT, "X-Fingerprint": fingerprint},
-        )
+        try:
+            key_response = await self.client.get(
+                self._url("/um/get_public_key"),
+                headers={"User-Agent": USER_AGENT, "X-Fingerprint": fingerprint},
+            )
+        except httpx.TransportError:
+            raise CripError("CRIP_CONNECTION_ERROR") from None
         if not key_response.is_success:
             raise CripError(f"CRIP_PUBLIC_KEY_HTTP_{key_response.status_code}")
         try:
@@ -121,11 +126,14 @@ class CripAdapter:
             encrypted = sm2_encrypt_b64(public_key, self.config.password)
         except (KeyError, TypeError, ValueError):
             raise CripError("CRIP_PUBLIC_KEY_INVALID") from None
-        response = await self.client.post(
-            self._url("/um/user/login"),
-            headers={"User-Agent": USER_AGENT},
-            json={"username": self.config.username, "password": encrypted},
-        )
+        try:
+            response = await self.client.post(
+                self._url("/um/user/login"),
+                headers={"User-Agent": USER_AGENT},
+                json={"username": self.config.username, "password": encrypted},
+            )
+        except httpx.TransportError:
+            raise CripError("CRIP_CONNECTION_ERROR") from None
         if not response.is_success:
             raise CripError(f"CRIP_LOGIN_HTTP_{response.status_code}")
         token = response.json().get("user_token")
@@ -147,14 +155,25 @@ class CripAdapter:
             "User-Agent": USER_AGENT,
         }
         request_headers.update(kwargs.pop("headers", None) or {})
-        for attempt in range(2):
-            response = await self.client.request(
-                method,
-                self._url(path),
-                headers=request_headers,
-                **kwargs,
-            )
-            if response.status_code != 401 or attempt:
+        retry_transport = (
+            method.upper() == "GET" or path.rstrip("/") in READ_ONLY_POST_PATHS
+        )
+        for auth_attempt in range(2):
+            for transport_attempt in range(2 if retry_transport else 1):
+                try:
+                    response = await self.client.request(
+                        method,
+                        self._url(path),
+                        headers=request_headers,
+                        **kwargs,
+                    )
+                except httpx.TransportError:
+                    if not retry_transport or transport_attempt:
+                        raise CripError("CRIP_CONNECTION_ERROR") from None
+                    await asyncio.sleep(READ_ONLY_RETRY_DELAY_SECONDS)
+                    continue
+                break
+            if response.status_code != 401 or auth_attempt:
                 break
             token = await self._session(token)
             request_headers["Authorization"] = f"Bearer {token}"
@@ -184,6 +203,7 @@ class CripAdapter:
         """Load matching history for local pagination up to the safety limit."""
         if max_candidates < 1:
             raise ValueError("max_candidates must be positive")
+        max_candidates = min(max_candidates, MAX_SEARCH_CANDIDATES)
         filters = {
             key: value for key, value in query.items()
             if key not in {"current", "page_size", "scan_page_size"}
@@ -215,6 +235,16 @@ class CripAdapter:
                 break
             if total is None and len(page_rows) < page_size:
                 exhausted = True
+                break
+            if total is None and len(rows) >= max_candidates:
+                probe_rows, probe_total = await self._search_page({
+                    **filters,
+                    "current": page + 1,
+                    "page_size": page_size,
+                })
+                if probe_total is not None:
+                    total = probe_total
+                exhausted = not probe_rows
                 break
             page += 1
 
@@ -277,14 +307,7 @@ class CripAdapter:
         url = httpx.URL(self._url(path))
         if "\\" in path or url.fragment or url.path.startswith(("/um/", "/usm/", "/cb/log/")):
             raise CripError("CRIP_IMAGE_URL_INVALID")
-        for attempt in range(2):
-            try:
-                response = await self.request("GET", path)
-                break
-            except httpx.TransportError as exc:
-                if attempt:
-                    raise CripError(f"CRIP_IMAGE_TRANSPORT_{type(exc).__name__}") from None
-                await asyncio.sleep(0.1)
+        response = await self.request("GET", path)
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
         if content_type != "image/jpeg" or not response.content.startswith(b"\xff\xd8\xff"):
             raise CripError("CRIP_IMAGE_INVALID")

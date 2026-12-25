@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -115,6 +115,7 @@ def config_path() -> Path:
 
 def apply_connection_config(values: ConnectionConfig) -> None:
     global store, review_service, crip_adapter, runtime, runtime_config, query_service
+    query_service.invalidate_cache()
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -275,6 +276,11 @@ async def index():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return Response(status_code=204)
+
+
 @app.get("/api/config")
 async def get_config():
     active_key = runtime_config.provider_config().api_key
@@ -301,6 +307,13 @@ def _configured(settings: RuntimeConfig) -> bool:
     return bool(
         settings.base and settings.username and settings.password
         and settings.provider_config().api_key
+    )
+
+
+def _crip_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail={"code": "CRIP_UNAVAILABLE", "message": "CRIP service unavailable"},
     )
 
 
@@ -346,8 +359,8 @@ async def alarms(
              "current": current, "page_size": page_size}
     try:
         result = await query_service.search({k: v for k, v in query.items() if v is not None})
-    except (CripError, OSError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+    except (CripError, OSError, ValueError):
+        raise _crip_unavailable() from None
     return result
 
 
@@ -414,8 +427,8 @@ async def options():
                 "tasks": [{"id": "task-1", "name": "默认任务"}]}
     try:
         return await query_service.options()
-    except (CripError, OSError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"CRIP_OPTIONS_FAILED: {type(exc).__name__}") from None
+    except (CripError, OSError, ValueError):
+        raise _crip_unavailable() from None
 
 
 def _alarm_record(payload: dict) -> AlarmRecord:
@@ -446,22 +459,13 @@ def _alarm_record(payload: dict) -> AlarmRecord:
 async def preview_batch(request: BatchPreview):
     filters = _normalize_batch_filters(request.filters)
     try:
-        if not runtime_config.base or not runtime_config.username or not runtime_config.password:
-            records = _sample_batch_candidates(filters)
-            preview = [query_service._public_alarm(record) for record in records[:50]]
-            matched_count = len(records)
-            truncated = False
-            candidate_count = len(records)
-        else:
-            result = await query_service.search({
-                **_crip_filter_values(filters), "current": 1, "page_size": 50,
-            })
-            preview = result["items"]
-            matched_count = result["total"]
-            candidate_count = result["candidate_total"]
-            truncated = result["truncated"]
-    except (CripError, OSError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+        candidates = await _load_batch_candidates(filters)
+        preview = query_service.public_items(candidates["items"][:50])
+        matched_count = candidates["matched_count"]
+        candidate_count = candidates["candidate_count"]
+        truncated = candidates["truncated"]
+    except (CripError, OSError, ValueError):
+        raise _crip_unavailable() from None
     return {
         "filters": filters,
         "matched_count": matched_count,
@@ -484,8 +488,8 @@ async def create_batch(request: BatchCreate):
         filters = _normalize_batch_filters(request.filters)
         try:
             candidates = await _load_batch_candidates(filters)
-        except (CripError, OSError, ValueError) as exc:
-            raise HTTPException(status_code=502, detail=f"CRIP_QUERY_FAILED: {type(exc).__name__}") from None
+        except (CripError, OSError, ValueError):
+            raise _crip_unavailable() from None
         if candidates["truncated"]:
             raise HTTPException(
                 status_code=409,
@@ -704,6 +708,8 @@ async def save_review(alarm_id: str, request: ReviewRequest):
         store.upsert_alarm(record)
     try:
         service = ReviewService(store, status_service=StatusService(crip_adapter, store))
-        return await service.save_review(alarm_id, request.verdict, request.note, request.source)
+        result = await service.save_review(alarm_id, request.verdict, request.note, request.source)
+        query_service.invalidate_cache()
+        return result
     except KeyError:
         raise HTTPException(status_code=404, detail="ALARM_NOT_FOUND") from None

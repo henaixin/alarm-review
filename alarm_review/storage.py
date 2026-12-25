@@ -13,6 +13,7 @@ from .domain import AlarmRecord, ReviewBatch
 from .typesafe import DEFAULT_NEGATIVE_THRESHOLD, DEFAULT_POSITIVE_THRESHOLD, validate_thresholds
 
 SYNC_CLAIM_TIMEOUT_SECONDS = 300
+SQLITE_IN_BATCH_SIZE = 500
 
 
 def _now() -> str:
@@ -111,6 +112,16 @@ class LocalStore:
             );
             CREATE INDEX IF NOT EXISTS idx_review_syncs_alarm_updated
                 ON review_syncs(alarm_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_alarms_created_at
+                ON alarms(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_review_items_batch_status_created
+                ON review_items(batch_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_review_items_alarm_batch
+                ON review_items(alarm_id, batch_id);
+            CREATE INDEX IF NOT EXISTS idx_analysis_jobs_alarm_updated
+                ON analysis_jobs(alarm_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_human_reviews_updated
+                ON human_reviews(updated_at DESC);
             """
         )
         columns = {row["name"] for row in db.execute("PRAGMA table_info(review_items)")}
@@ -145,10 +156,24 @@ class LocalStore:
                 "ALTER TABLE review_batches ADD COLUMN negative_threshold REAL NOT NULL DEFAULT 0.7"
             )
 
-    def upsert_alarm(self, alarm: AlarmRecord) -> str:
+    def upsert_alarms(self, alarms: list[AlarmRecord]) -> list[str]:
+        if not alarms:
+            return []
         timestamp = _now()
+        rows = [
+            (
+                alarm.alarm_id,
+                alarm.platform_id,
+                alarm.data_id,
+                alarm.alert_id,
+                alarm.created_at,
+                json.dumps(alarm.raw, ensure_ascii=False),
+                timestamp,
+            )
+            for alarm in alarms
+        ]
         with closing(self.connect()) as db, db:
-            db.execute(
+            db.executemany(
                 """
                 INSERT INTO alarms
                     (alarm_id, platform_id, data_id, alert_id, created_at, alarm_json, updated_at)
@@ -158,9 +183,12 @@ class LocalStore:
                     alert_id=excluded.alert_id, created_at=excluded.created_at,
                     alarm_json=excluded.alarm_json, updated_at=excluded.updated_at
                 """,
-                (alarm.alarm_id, alarm.platform_id, alarm.data_id, alarm.alert_id,
-                 alarm.created_at, json.dumps(alarm.raw, ensure_ascii=False), timestamp),
+                rows,
             )
+        return [alarm.alarm_id for alarm in alarms]
+
+    def upsert_alarm(self, alarm: AlarmRecord) -> str:
+        self.upsert_alarms([alarm])
         return alarm.alarm_id
 
     def get_alarm(self, alarm_id: str) -> AlarmRecord | None:
@@ -174,6 +202,58 @@ class LocalStore:
         if not payload.get("data_id"):
             payload["data_id"] = str(alarm_id)
         return AlarmRecord.from_crip(payload)
+
+    def get_review_map(self, alarm_ids: list[str]) -> dict[str, dict]:
+        ids = [str(alarm_id) for alarm_id in alarm_ids]
+        if not ids:
+            return {}
+        with closing(self.connect()) as db:
+            rows = []
+            for start in range(0, len(ids), SQLITE_IN_BATCH_SIZE):
+                chunk = ids[start:start + SQLITE_IN_BATCH_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(db.execute(
+                    f"SELECT alarm_id, verdict, note, source, updated_at "
+                    f"FROM human_reviews WHERE alarm_id IN ({placeholders})",
+                    chunk,
+                ).fetchall())
+        return {str(row["alarm_id"]): dict(row) for row in rows}
+
+    def get_alarm_statuses(self, alarm_ids: list[str]) -> dict[str, dict[str, dict | None]]:
+        ids = [str(alarm_id) for alarm_id in alarm_ids]
+        if not ids:
+            return {}
+        statuses = {alarm_id: {"analysis": None, "review": None} for alarm_id in ids}
+        with closing(self.connect()) as db:
+            review_rows = []
+            analysis_rows = []
+            for start in range(0, len(ids), SQLITE_IN_BATCH_SIZE):
+                chunk = ids[start:start + SQLITE_IN_BATCH_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                review_rows.extend(db.execute(
+                    f"SELECT alarm_id, verdict, note, source, updated_at "
+                    f"FROM human_reviews WHERE alarm_id IN ({placeholders})",
+                    chunk,
+                ).fetchall())
+                analysis_rows.extend(db.execute(
+                    f"SELECT job_id, alarm_id, status, attempts, result_json, error, "
+                    f"created_at, updated_at FROM analysis_jobs "
+                    f"WHERE alarm_id IN ({placeholders}) ORDER BY alarm_id, updated_at DESC",
+                    chunk,
+                ).fetchall())
+        for row in review_rows:
+            statuses[str(row["alarm_id"])]["review"] = dict(row)
+        for row in analysis_rows:
+            alarm_id = str(row["alarm_id"])
+            if statuses[alarm_id]["analysis"] is not None:
+                continue
+            analysis = dict(row)
+            analysis["result"] = (
+                json.loads(analysis.pop("result_json"))
+                if analysis["result_json"] else None
+            )
+            statuses[alarm_id]["analysis"] = analysis
+        return statuses
 
     def update_alarm_platform_status(
         self,
