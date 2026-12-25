@@ -14,7 +14,8 @@ const analysisLabels = {
 };
 const queueLabels = {
   queued: '排队中', retrying: '等待重试', running: '分析中', completed: '已完成',
-  failed_final: '最终失败', cancelled: '已取消', cancelling: '取消中', not_queued: '未入队',
+  failed_final: '最终失败', failed: '失败', ai_completed: 'AI 分析完成', cancelled: '已取消',
+  cancelling: '取消中', not_queued: '未入队',
 };
 const humanReviewLabels = {pending: '待复核', completed: '已复核'};
 const syncLabels = {
@@ -77,6 +78,9 @@ function findNextUnfinished(items, previousAlarmId, previousItems = items) {
 
 function renderQueue() {
   const focusedAlarmId = document.activeElement?.dataset?.alarmId || null;
+  const focusAlarmId = focusedAlarmId
+    ? (focusedAlarmId === state.selectedAlarmId ? focusedAlarmId : state.selectedAlarmId)
+    : null;
   $('queue-count').textContent = state.items.length + ' 条';
   $('queue').replaceChildren(...state.items.map(item => {
     const selected = state.selectedAlarmId === item.alarm_id;
@@ -106,8 +110,8 @@ function renderQueue() {
   }));
   const selected = state.items.find(item => item.alarm_id === state.selectedAlarmId);
   $('queue').setAttribute('aria-activedescendant', selected ? queueOptionId(selected.alarm_id) : '');
-  if (focusedAlarmId) {
-    document.getElementById(queueButtonId(focusedAlarmId))?.focus({preventScroll: true});
+  if (focusAlarmId) {
+    document.getElementById(queueButtonId(focusAlarmId))?.focus({preventScroll: true});
   }
   $('batch-status').textContent = state.batchStatus || '未入队';
   $('queue-loading').hidden = true;
@@ -258,7 +262,12 @@ async function analyze() {
     const response = await fetch('/api/alarms/' + encodeURIComponent(alarmId) + '/analyze', {method: 'POST'});
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      replaceItem(alarmId, previous => ({...previous, ai_status: 'failed', ai_error: body.detail || 'AI 分析失败'}));
+      replaceItem(alarmId, previous => ({
+        ...previous,
+        ai_status: 'failed',
+        ai_error: body.detail || 'AI 分析失败',
+        queue_status: 'failed',
+      }));
     } else {
       const result = await response.json();
       replaceItem(alarmId, previous => ({
@@ -266,10 +275,16 @@ async function analyze() {
         ai: result.result || null,
         ai_status: result.status || 'completed',
         ai_error: null,
+        queue_status: 'ai_completed',
       }));
     }
   } catch (error) {
-    replaceItem(alarmId, previous => ({...previous, ai_status: 'failed', ai_error: 'AI 分析失败'}));
+    replaceItem(alarmId, previous => ({
+      ...previous,
+      ai_status: 'failed',
+      ai_error: 'AI 分析失败',
+      queue_status: 'failed',
+    }));
   }
   if (state.selectedAlarmId === alarmId && state.selectionRevision === selectionRevision) {
     renderCurrent(selectedItem(), {preserveNote: true});

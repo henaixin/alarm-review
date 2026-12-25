@@ -62,6 +62,9 @@ def test_workbench_renderer_preserves_selection_and_exposes_status_markers():
     assert "followingAlarmIds" in source
     assert "focusedAlarmId" in source
     assert "focus({preventScroll: true})" in source
+    assert "queue_status: 'ai_completed'" in source
+    assert "queue_status: 'failed'" in source
+    assert "ai_completed: 'AI 分析完成'" in source
     assert "humanReviewStatus" in source
     assert "人工复核状态：" in source
     assert '.queue-item[aria-selected="true"]' in stylesheet
