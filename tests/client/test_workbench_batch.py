@@ -52,3 +52,21 @@ def test_workbench_finds_alarm_in_older_batch(tmp_path, monkeypatch):
     data = response.json()
     assert data["batch_id"] == old_batch
     assert data["items"][0]["queue_status"] == "failed_final"
+
+
+def test_workbench_exposes_ai_human_and_crip_statuses(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / "review.sqlite3")
+    monkeypatch.setattr(client_app, "store", store)
+    alarm = AlarmRecord.from_crip({"data_id": "status-1", "alert_type": "烟火"})
+    store.upsert_alarm(alarm)
+    store.save_review(alarm.alarm_id, "positive", "人工确认")
+
+    with TestClient(client_app.app) as client:
+        response = client.get("/api/review-workbench", params={"alarm_id": alarm.alarm_id})
+
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["ai_status"] == "queued"
+    assert item["local_status"]["human_review"] == "completed"
+    assert item["crip_sync_status"] == "pending"
+    assert item["crip_sync_error"] is None

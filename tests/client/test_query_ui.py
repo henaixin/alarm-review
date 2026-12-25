@@ -42,9 +42,33 @@ def test_workbench_page_has_review_controls():
     assert "告警复核工作台" in response.text
     assert 'id="analyze"' in response.text
     assert 'data-verdict="positive"' in response.text
+    assert 'role="listbox"' in response.text
+    assert 'id="human-review-status"' in response.text
     assert 'id="saved-provider"' in response.text
     assert 'id="review-key"' not in response.text
     assert 'id="review-endpoint"' not in response.text
+
+
+def test_workbench_renderer_preserves_selection_and_exposes_status_markers():
+    source = client_app.ROOT.joinpath("static", "workbench.js").read_text(encoding="utf-8")
+    stylesheet = client_app.ROOT.joinpath("static", "workbench.css").read_text(encoding="utf-8")
+    assert "selectedAlarmId" in source
+    assert "selectionRevision" in source
+    assert "pollGeneration" in source
+    assert "requestSelectionRevision !== state.selectionRevision" in source
+    assert "findNextUnfinished" in source
+    assert "li.setAttribute('role', 'option')" in source
+    assert "li.setAttribute('aria-selected', String(selected))" in source
+    assert "followingAlarmIds" in source
+    assert "focusedAlarmId" in source
+    assert "focus({preventScroll: true})" in source
+    assert "queue_status: 'ai_completed'" in source
+    assert "queue_status: 'failed'" in source
+    assert "ai_completed: 'AI 分析完成'" in source
+    assert "humanReviewStatus" in source
+    assert "人工复核状态：" in source
+    assert '.queue-item[aria-selected="true"]' in stylesheet
+    assert "当前选中" in source
 
 
 def test_config_exposes_provider():
