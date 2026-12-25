@@ -120,6 +120,28 @@ def test_batch_preview_and_create_uses_all_filter_matches(tmp_path, monkeypatch)
     assert saved[0].added_count == 2
 
 
+def test_batch_preview_uses_the_complete_candidate_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_app, "store", LocalStore(tmp_path / "review.sqlite3"))
+    records = [AlarmRecord.from_crip({"data_id": f"candidate-{index}"}) for index in range(60)]
+
+    async def candidates(_filters):
+        return {
+            "items": records,
+            "matched_count": 60,
+            "candidate_count": 60,
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(client_app, "_load_batch_candidates", candidates)
+    with TestClient(client_app.app) as client:
+        response = client.post("/api/batches/preview", json={"filters": {}})
+
+    assert response.status_code == 200
+    assert response.json()["matched_count"] == 60
+    assert response.json()["candidate_count"] == 60
+    assert response.json()["preview_count"] == 50
+
+
 def test_batch_create_rejects_truncated_filter_result(tmp_path, monkeypatch):
     store = LocalStore(tmp_path / "review.sqlite3")
     monkeypatch.setattr(client_app, "store", store)

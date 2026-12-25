@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 import client.app as client_app
+from alarm_review.crip import CripError
 from alarm_review.runtime import RuntimeConfig
 from client.app import app
 
@@ -27,6 +28,32 @@ def test_static_assets_are_served():
     with TestClient(app) as client:
         assert client.get("/static/client.css").status_code == 200
         assert client.get("/static/client.js").status_code == 200
+
+
+def test_favicon_is_handled_without_a_not_found_response():
+    with TestClient(app) as client:
+        response = client.get("/favicon.ico")
+    assert response.status_code == 204
+
+
+def test_crip_connection_failure_returns_stable_502_payload(monkeypatch):
+    monkeypatch.setattr(
+        client_app,
+        "runtime_config",
+        RuntimeConfig("http://crip.test", "admin", "secret", "fingerprint"),
+    )
+
+    async def fail(_query):
+        raise CripError("CRIP_CONNECTION_ERROR")
+
+    monkeypatch.setattr(client_app.query_service, "search", fail)
+    with TestClient(app) as client:
+        response = client.get("/api/alarms")
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": {"code": "CRIP_UNAVAILABLE", "message": "CRIP service unavailable"}
+    }
 
 
 def test_query_renderer_does_not_interpolate_alarm_fields_as_html():
