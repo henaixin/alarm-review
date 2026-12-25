@@ -142,16 +142,22 @@ class CripAdapter:
 
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         token = await self._session()
+        request_headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": USER_AGENT,
+        }
+        request_headers.update(kwargs.pop("headers", None) or {})
         for attempt in range(2):
             response = await self.client.request(
                 method,
                 self._url(path),
-                headers={"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT},
+                headers=request_headers,
                 **kwargs,
             )
             if response.status_code != 401 or attempt:
                 break
             token = await self._session(token)
+            request_headers["Authorization"] = f"Bearer {token}"
         if not response.is_success:
             raise CripError(f"CRIP_REQUEST_HTTP_{response.status_code}")
         return response
@@ -291,6 +297,7 @@ class CripAdapter:
         degree: int | None = None,
         archived: int | None = None,
         handle_status: int | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Update one alarm's platform status using its stable data identifier."""
         writes: list[tuple[str, dict[str, Any]]] = []
@@ -309,12 +316,18 @@ class CripAdapter:
         if not identifier:
             raise CripError("ALARM_ID_MISSING")
         results = []
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         for path, values in writes:
             response = await self.request(
-                "POST", path, json={"snowflake_id_list": [str(identifier)], **values}
+                "POST", path, headers=headers,
+                json={"snowflake_id_list": [str(identifier)], **values},
             )
             results.append({"path": path, "status_code": response.status_code})
-        return {"alarm_id": alarm.alarm_id, "updates": results}
+        return {
+            "alarm_id": alarm.alarm_id,
+            "idempotency_key": idempotency_key,
+            "updates": results,
+        }
 
     def _url(self, path: str) -> str:
         return str(self.config.base).rstrip("/") + "/" + path.lstrip("/")

@@ -13,6 +13,7 @@ import yaml
 from .alibaba import ALIBABA_MODELS, AlibabaAdapter
 from .crip import CripAdapter, CripError
 from .review import ReviewService
+from .status import StatusService
 from .storage import LocalStore
 from .typesafe import (
     DEFAULT_NEGATIVE_THRESHOLD,
@@ -187,6 +188,7 @@ def from_environment(store: LocalStore) -> Runtime | None:
             store,
             analyzer_factory(settings.positive, settings.negative),
             analyzer_factory,
+            StatusService(crip, store),
         ),
         client,
     )
@@ -211,7 +213,11 @@ def create_runtime(config: RuntimeConfig | None = None, *, client=None, analyzer
         analyzer = analyzer_factory(settings.positive, settings.negative)
     else:
         analyzer_factory = None
-    return Runtime(crip, ReviewService(store, analyzer, analyzer_factory), client)
+    return Runtime(
+        crip,
+        ReviewService(store, analyzer, analyzer_factory, StatusService(crip, store)),
+        client,
+    )
 
 
 def _default_model(name: str) -> str:
