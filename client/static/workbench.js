@@ -42,6 +42,14 @@ function selectedItem() {
   return state.items.find(item => item.alarm_id === state.selectedAlarmId) || state.current;
 }
 
+function queueOptionId(alarmId) {
+  return 'queue-option-' + encodeURIComponent(alarmId);
+}
+
+function queueButtonId(alarmId) {
+  return 'queue-button-' + encodeURIComponent(alarmId);
+}
+
 function replaceItem(alarmId, update) {
   const index = state.items.findIndex(item => item.alarm_id === alarmId);
   if (index < 0) return null;
@@ -55,12 +63,20 @@ function replaceItem(alarmId, update) {
 function findNextUnfinished(items, previousAlarmId, previousItems = items) {
   if (!items.length) return null;
   const previousIndex = previousItems.findIndex(item => item.alarm_id === previousAlarmId);
-  const start = previousIndex < 0 ? 0 : Math.min(previousIndex + 1, items.length);
+  const remainingIds = new Set(items.map(item => item.alarm_id));
+  const followingAlarmIds = previousIndex < 0
+    ? []
+    : previousItems.slice(previousIndex + 1).map(item => item.alarm_id);
+  const nextFollowingId = followingAlarmIds.find(alarmId => remainingIds.has(alarmId));
+  const start = nextFollowingId === undefined
+    ? 0
+    : items.findIndex(item => item.alarm_id === nextFollowingId);
   const ordered = [...items.slice(start), ...items.slice(0, start)];
   return ordered.find(isUnfinished) || null;
 }
 
 function renderQueue() {
+  const focusedAlarmId = document.activeElement?.dataset?.alarmId || null;
   $('queue-count').textContent = state.items.length + ' 条';
   $('queue').replaceChildren(...state.items.map(item => {
     const selected = state.selectedAlarmId === item.alarm_id;
@@ -68,9 +84,13 @@ function renderQueue() {
     const button = document.createElement('button');
     const selection = document.createElement('span');
     const details = document.createElement('span');
+    li.className = 'queue-entry';
+    li.id = queueOptionId(item.alarm_id);
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', String(selected));
+    button.id = queueButtonId(item.alarm_id);
+    button.dataset.alarmId = item.alarm_id;
     button.className = selected ? 'queue-item active' : 'queue-item';
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', String(selected));
     selection.className = 'queue-item-selection';
     selection.textContent = selected ? '当前选中' : '';
     details.className = 'queue-item-details';
@@ -84,6 +104,11 @@ function renderQueue() {
     li.append(button);
     return li;
   }));
+  const selected = state.items.find(item => item.alarm_id === state.selectedAlarmId);
+  $('queue').setAttribute('aria-activedescendant', selected ? queueOptionId(selected.alarm_id) : '');
+  if (focusedAlarmId) {
+    document.getElementById(queueButtonId(focusedAlarmId))?.focus({preventScroll: true});
+  }
   $('batch-status').textContent = state.batchStatus || '未入队';
   $('queue-loading').hidden = true;
 }

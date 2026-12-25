@@ -32,7 +32,7 @@ body { margin: 0; }
 }
 .queue-item:hover { border-color: #5a83ad; }
 .queue-item:focus-visible { outline: 2px solid #a9d2ff; outline-offset: 2px; }
-.queue-item.active, .queue-item[aria-selected="true"] {
+.queue-item.active, .queue-item[aria-selected="true"], .queue-entry[aria-selected="true"] .queue-item {
   border-color: #7cb7ff;
   background: #24466b;
   box-shadow: 0 0 0 2px rgba(124, 183, 255, .25), 0 8px 18px rgba(0, 0, 0, .24);

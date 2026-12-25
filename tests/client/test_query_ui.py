@@ -57,7 +57,11 @@ def test_workbench_renderer_preserves_selection_and_exposes_status_markers():
     assert "pollGeneration" in source
     assert "requestSelectionRevision !== state.selectionRevision" in source
     assert "findNextUnfinished" in source
-    assert "button.setAttribute('aria-selected', String(selected))" in source
+    assert "li.setAttribute('role', 'option')" in source
+    assert "li.setAttribute('aria-selected', String(selected))" in source
+    assert "followingAlarmIds" in source
+    assert "focusedAlarmId" in source
+    assert "focus({preventScroll: true})" in source
     assert "humanReviewStatus" in source
     assert "人工复核状态：" in source
     assert '.queue-item[aria-selected="true"]' in stylesheet
