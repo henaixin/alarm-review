@@ -18,7 +18,7 @@
         <div class="panel-heading"><h2>待复核</h2><span id="queue-count">0 条</span></div>
         <p class="muted">批次状态：<span id="batch-status">—</span></p>
         <div id="queue-loading" class="muted">正在加载…</div>
-        <ul id="queue" class="queue-list"></ul>
+        <ul id="queue" class="queue-list" role="listbox" aria-label="待复核告警"></ul>
       </aside>
       <section class="image-panel panel" aria-label="告警图片">
         <div class="panel-heading"><h2 id="alarm-title">选择告警</h2><span id="alarm-time"></span></div>
@@ -28,6 +28,7 @@
       <aside class="result-panel panel" aria-label="复核结果">
         <div class="panel-heading"><h2>复核结果</h2><span id="analysis-status" class="status">未分析</span></div>
         <p class="muted">队列状态：<span id="queue-status">—</span></p>
+        <p class="muted">本地人工复核：<span id="human-review-status">待复核</span></p>
         <p class="muted">CRIP 状态：<span id="crip-sync-status">未同步</span></p>
         <p id="crip-sync-error" class="sync-error" role="alert"></p>
         <div id="ai-result" class="result-card"><strong>AI 结论</strong><p id="ai-summary">尚未运行 AI 分析</p><p id="ai-reason" class="muted"></p></div>
