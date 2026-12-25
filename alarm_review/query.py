@@ -25,6 +25,7 @@ class AlarmQueryService:
         self._cache_lock = threading.RLock()
         self._search_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._candidate_cache: dict[str, tuple[float, AlarmSearchResult]] = {}
+        self._inflight_search: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._directory_cache: (
             tuple[float, int, dict[str, list[dict[str, str]]]] | None
         ) = None
@@ -121,6 +122,22 @@ class AlarmQueryService:
         if cached is not None:
             return cached
 
+        with self._cache_lock:
+            task = self._inflight_search.get(cache_key)
+            if task is None:
+                task = asyncio.create_task(self._fetch_search(query, cache_key))
+                self._inflight_search[cache_key] = task
+                task.add_done_callback(
+                    lambda completed: self._remove_inflight_search(cache_key, completed)
+                )
+        return deepcopy(await asyncio.shield(task))
+
+    def _remove_inflight_search(self, key: str, task: asyncio.Task[dict[str, Any]]) -> None:
+        with self._cache_lock:
+            if self._inflight_search.get(key) is task:
+                self._inflight_search.pop(key, None)
+
+    async def _fetch_search(self, query: dict[str, Any], cache_key: str) -> dict[str, Any]:
         page = max(1, int(query.get("current", 1)))
         page_size = max(1, int(query.get("page_size", 50)))
         human_review = query.get("human_review")

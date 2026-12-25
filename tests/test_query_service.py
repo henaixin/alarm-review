@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -49,6 +50,24 @@ async def test_search_returns_stable_schema_and_persists(tmp_path):
     assert requests == [{"current": 2, "page_size": 1}]
     assert store.get_batch("missing") is None
     await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_search_response_does_not_expose_zero_total_with_rows(tmp_path):
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"data_id": "visible"}], "total": 0})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        result = await AlarmQueryService(
+            adapter, LocalStore(tmp_path / "review.sqlite3")
+        ).search({"current": 1, "page_size": 50})
+
+    assert result["total"] == 1
+    assert result["total_pages"] == 1
+    assert result["has_next"] is False
+    assert [item["alarm_id"] for item in result["items"]] == ["visible"]
 
 
 @pytest.mark.anyio
@@ -110,6 +129,26 @@ async def test_query_page_cache_avoids_duplicate_remote_requests_and_invalidates
     assert first["items"][0]["alarm_id"] == "cached-1"
     assert second["items"][0]["alarm_id"] == "cached-1"
     assert third["items"][0]["alarm_id"] == "cached-2"
+
+
+@pytest.mark.anyio
+async def test_concurrent_identical_queries_share_one_remote_request(tmp_path):
+    class SlowCrip:
+        calls = 0
+
+        async def search(self, _query):
+            self.calls += 1
+            await asyncio.sleep(0.01)
+            return [AlarmRecord.from_crip({"data_id": "single-flight"})], 1
+
+    crip = SlowCrip()
+    service = AlarmQueryService(crip, LocalStore(tmp_path / "review.sqlite3"))
+    results = await asyncio.gather(
+        *(service.search({"current": 1, "page_size": 1}) for _ in range(5))
+    )
+
+    assert crip.calls == 1
+    assert all(result["items"][0]["alarm_id"] == "single-flight" for result in results)
 
 
 @pytest.mark.anyio

@@ -112,13 +112,12 @@ class CripAdapter:
         fingerprint = hmac.new(
             str(fingerprint_key).encode(), USER_AGENT.encode(), hashlib.sha256
         ).hexdigest()
-        try:
-            key_response = await self.client.get(
-                self._url("/um/get_public_key"),
-                headers={"User-Agent": USER_AGENT, "X-Fingerprint": fingerprint},
-            )
-        except httpx.TransportError:
-            raise CripError("CRIP_CONNECTION_ERROR") from None
+        key_response = await self._client_request(
+            "GET",
+            "/um/get_public_key",
+            retry_transport=True,
+            headers={"User-Agent": USER_AGENT, "X-Fingerprint": fingerprint},
+        )
         if not key_response.is_success:
             raise CripError(f"CRIP_PUBLIC_KEY_HTTP_{key_response.status_code}")
         try:
@@ -126,14 +125,13 @@ class CripAdapter:
             encrypted = sm2_encrypt_b64(public_key, self.config.password)
         except (KeyError, TypeError, ValueError):
             raise CripError("CRIP_PUBLIC_KEY_INVALID") from None
-        try:
-            response = await self.client.post(
-                self._url("/um/user/login"),
-                headers={"User-Agent": USER_AGENT},
-                json={"username": self.config.username, "password": encrypted},
-            )
-        except httpx.TransportError:
-            raise CripError("CRIP_CONNECTION_ERROR") from None
+        response = await self._client_request(
+            "POST",
+            "/um/user/login",
+            retry_transport=False,
+            headers={"User-Agent": USER_AGENT},
+            json={"username": self.config.username, "password": encrypted},
+        )
         if not response.is_success:
             raise CripError(f"CRIP_LOGIN_HTTP_{response.status_code}")
         token = response.json().get("user_token")
@@ -141,6 +139,29 @@ class CripAdapter:
             raise CripError("CRIP_LOGIN_REJECTED")
         self.token = token
         return token
+
+    async def _client_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        retry_transport: bool,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        for attempt in range(2 if retry_transport else 1):
+            try:
+                return await self.client.request(
+                    method,
+                    self._url(path),
+                    headers=headers,
+                    **kwargs,
+                )
+            except httpx.TransportError:
+                if not retry_transport or attempt:
+                    raise CripError("CRIP_CONNECTION_ERROR") from None
+                await asyncio.sleep(READ_ONLY_RETRY_DELAY_SECONDS)
+        raise CripError("CRIP_CONNECTION_ERROR")
 
     async def _session(self, rejected: str | None = None) -> str:
         async with self._login_lock:
@@ -159,20 +180,13 @@ class CripAdapter:
             method.upper() == "GET" or path.rstrip("/") in READ_ONLY_POST_PATHS
         )
         for auth_attempt in range(2):
-            for transport_attempt in range(2 if retry_transport else 1):
-                try:
-                    response = await self.client.request(
-                        method,
-                        self._url(path),
-                        headers=request_headers,
-                        **kwargs,
-                    )
-                except httpx.TransportError:
-                    if not retry_transport or transport_attempt:
-                        raise CripError("CRIP_CONNECTION_ERROR") from None
-                    await asyncio.sleep(READ_ONLY_RETRY_DELAY_SECONDS)
-                    continue
-                break
+            response = await self._client_request(
+                method,
+                path,
+                retry_transport=retry_transport,
+                headers=request_headers,
+                **kwargs,
+            )
             if response.status_code != 401 or auth_attempt:
                 break
             token = await self._session(token)
@@ -188,7 +202,10 @@ class CripAdapter:
         response = await self.request("POST", "/cb/log/search", json=body)
         payload = response.json()
         rows = [normalize_alarm(row) for row in _records(payload)]
-        return rows, _payload_total(payload)
+        total = _payload_total(payload)
+        if total == 0:
+            total = None
+        return rows, total
 
     async def search(self, query: dict[str, Any]) -> tuple[list[AlarmRecord], int]:
         rows, total = await self._search_page(query)
@@ -231,9 +248,6 @@ class CripAdapter:
             remaining = max_candidates - len(rows)
             rows.extend(page_rows[:remaining])
             if total is not None and len(rows) >= total:
-                exhausted = True
-                break
-            if total is None and len(page_rows) < page_size:
                 exhausted = True
                 break
             if total is None and len(rows) >= max_candidates:

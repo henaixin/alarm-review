@@ -85,6 +85,66 @@ def test_adapter_login_search_and_options():
 
 
 @pytest.mark.anyio
+async def test_login_retries_public_key_transport_error_before_search():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/um/get_public_key":
+            if calls.count(request.url.path) == 1:
+                raise httpx.RemoteProtocolError("server disconnected")
+            return httpx.Response(200, json={"public_key": public_key()})
+        if request.url.path == "/um/user/login":
+            return httpx.Response(200, json={"user_token": "session"})
+        if request.url.path == "/cb/log/search":
+            return httpx.Response(200, json={"data": [{"data_id": "logged-in"}], "total": 1})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        alarms, total = await adapter.search({"current": 1, "page_size": 1})
+
+    assert calls == ["/um/get_public_key", "/um/get_public_key", "/um/user/login", "/cb/log/search"]
+    assert total == 1
+    assert alarms[0].alarm_id == "logged-in"
+
+
+@pytest.mark.anyio
+async def test_search_with_rows_and_zero_remote_total_uses_available_rows():
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"data_id": "zero-total"}], "total": 0})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        alarms, total = await adapter.search({"current": 1, "page_size": 1})
+
+    assert total == 1
+    assert alarms[0].alarm_id == "zero-total"
+
+
+@pytest.mark.anyio
+async def test_candidate_scan_does_not_stop_on_zero_remote_total():
+    requests = []
+
+    def handler(request):
+        current = int(json.loads(request.content)["current"])
+        requests.append(current)
+        rows = [{"data_id": "zero-total-candidate"}] if current == 1 else []
+        return httpx.Response(200, json={"data": rows, "total": 0})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = CripAdapter(Config(), client)
+        adapter.token = "token"
+        result = await adapter.search_candidates({})
+
+    assert requests == [1, 2]
+    assert result.total == 1
+    assert result.candidate_total == 1
+    assert result.truncated is False
+
+
+@pytest.mark.anyio
 async def test_read_only_transport_error_retries_once():
     calls = 0
 
